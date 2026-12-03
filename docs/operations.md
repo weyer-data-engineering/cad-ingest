@@ -7,7 +7,7 @@ One image, three components:
 | Component | Start | What it does |
 |---|---|---|
 | `api` | default `CMD` (`uvicorn app.main:app`, port 8080) | HTTP API. Stateless: all state is in Redis, any number of replicas |
-| `worker` | `docker run <image> worker` (command `worker`, i.e. `python -m app.worker`) | an RQ worker pool: `MAX_CONCURRENT_CONVERSIONS` workers, each forks one work-horse per job |
+| `worker` | `docker run <image> worker` (command `worker`, i.e. `python -m app.worker`) | an RQ worker pool: `MAX_CONCURRENT_CONVERSIONS` workers plus `INSPECT_WORKERS` for questions about 3D models, each forks one work-horse per job |
 | Redis | `REDIS_URL` | queues and job state; any Redis 6 or later. A shared Redis is fine with a database index of its own, e.g. `redis://redis:6379/3` |
 
 Health checks:
@@ -20,7 +20,9 @@ worker check                                  # worker: exit 0 if a worker of th
 A complete setup is in [`docker-compose.yml`](../docker-compose.yml).
 
 Queues: `cad-interactive` is served before `cad-bulk` (priority `interactive` / `bulk` per job), `cad-callbacks` before
-both. All three live in the Redis database of `REDIS_URL`.
+both. Jobs of the operation `inspect` go to `cad-inspect`, whatever their priority: someone waits for the answer, so
+`INSPECT_WORKERS` workers take only these, and the other workers take them first when they are free. All four live in
+the Redis database of `REDIS_URL`.
 
 ## Configuration (environment)
 
@@ -29,6 +31,7 @@ both. All three live in the Redis database of `REDIS_URL`.
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis (api and worker) |
 | `API_TOKEN` | not set | if set, `/jobs` requires `Authorization: Bearer <token>` (api) |
 | `MAX_CONCURRENT_CONVERSIONS` | `2` | RQ workers per `worker` container, i.e. conversions in parallel (worker) |
+| `INSPECT_WORKERS` | `1` | further RQ workers per `worker` container that take only `inspect` jobs, so a question about a model is answered while all conversions are busy; `0` for none. Each runs its jobs under the same limits as a conversion, so the container's memory is shared by up to `MAX_CONCURRENT_CONVERSIONS` + `INSPECT_WORKERS` jobs (worker) |
 | `CONVERSION_TIMEOUT_SECONDS` | `600` | hard limit per attempt (download, conversion and upload), RQ kills the work-horse |
 | `MAX_FILE_SIZE_BYTES` | `524288000` | limit for the source (500 MB), enforced while streaming |
 | `MEMORY_LIMIT_MB` | from the container | `RLIMIT_AS` of each work-horse. Not set: 85 % of the container memory limit (cgroup v2 `memory.max`, v1 `memory.limit_in_bytes`); without a container limit `8192`. It is not divided by `MAX_CONCURRENT_CONVERSIONS`, because it caps reserved address space, not real use |
@@ -42,6 +45,8 @@ both. All three live in the Redis database of `REDIS_URL`.
 | `SYMBOL_LIBRARIES` | `/libraries` | folders (separated by `:`) with symbol libraries added to the built-in ones: library folders, ZIPs and DXF files (worker) |
 | `DEFAULT_SYMBOL_LIBRARIES` | `din-10628,floor-plan,iec-60617,building-symbols` | installed libraries (comma-separated ids) used when a job names none; earlier ones win on equal block names (worker) |
 | `MAX_LIBRARY_SIZE_BYTES` | `52428800` | limit for each library a job brings along in `library_urls`, and for a library to check (`check_library`) (50 MB) |
+| `MODEL_CACHE_DIR` | temporary directory `/cad-ingest-models` | where the inspection models of 3D files are kept between jobs (operation `inspect`, jobs with a `cache_key`) |
+| `MODEL_CACHE_MB` | `1024` | disk the inspection models may take; the least recently used are removed beyond it, `0` keeps none. An IFC model of 25 MB takes about 13 MB |
 | `MAX_SCAN_PAGES` | `20` | pages of a PDF or TIFF scan converted per job at most; each takes 10 s to a few minutes, and pages that would end after 90 % of `CONVERSION_TIMEOUT_SECONDS` are left out |
 | `PROFILES` | (empty) | folders with profiles of kinds of drawing added to the built-in ones, separated by `:` ([Profiles](profiles.md)) (worker) |
 
@@ -139,7 +144,7 @@ namespace, so the helper processes of killed conversions are reaped.
 | `image.tag`, `image.digest` | chart version | the image to run; set `digest` to pin it |
 | `maxFileSizeBytes` | `524288000` | `MAX_FILE_SIZE_BYTES` |
 | `api.replicaCount`, `api.maxQueuedJobs` | `2`, `10000` | api pods and `MAX_QUEUED_JOBS` |
-| `worker.replicaCount`, `worker.maxConcurrentConversions` | `1`, `2` | worker pods and conversions in parallel per pod |
+| `worker.replicaCount`, `worker.maxConcurrentConversions`, `worker.inspectWorkers` | `1`, `2`, `1` | worker pods, conversions in parallel per pod, and workers per pod for questions about 3D models alone |
 | `worker.resources` | 10 Gi memory limit | 85 % of the memory limit is each conversion's cap; `worker.memoryLimitMb` sets `MEMORY_LIMIT_MB` instead |
 | `worker.conversionTimeoutSeconds`, `worker.resultTtlSeconds`, `worker.ocrLanguages`, `worker.defaultSymbolLibraries` | as in the table above | the settings of the same names |
 | `worker.profiles` | `{}` | profiles of kinds of drawing, file name to TOML text; mounted at `/profiles` with `PROFILES` set |

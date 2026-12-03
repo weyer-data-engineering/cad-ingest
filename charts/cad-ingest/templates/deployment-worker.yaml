@@ -44,6 +44,8 @@ spec:
             {{- include "cad-ingest.commonEnv" . | nindent 12 }}
             - name: MAX_CONCURRENT_CONVERSIONS
               value: {{ .Values.worker.maxConcurrentConversions | int | quote }}
+            - name: INSPECT_WORKERS
+              value: {{ .Values.worker.inspectWorkers | int | quote }}
             - name: CONVERSION_TIMEOUT_SECONDS
               value: {{ .Values.worker.conversionTimeoutSeconds | int | quote }}
             - name: RESULT_TTL_SECONDS
@@ -54,6 +56,8 @@ spec:
             - name: DEFAULT_SYMBOL_LIBRARIES
               value: {{ . | quote }}
             {{- end }}
+            - name: MODEL_CACHE_MB
+              value: {{ .Values.worker.modelCacheMb | int | quote }}
             {{- with .Values.worker.memoryLimitMb }}
             - name: MEMORY_LIMIT_MB
               value: {{ . | int | quote }}

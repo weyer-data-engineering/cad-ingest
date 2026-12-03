@@ -21,7 +21,7 @@ from rq.timeouts import JobTimeoutException
 from . import store
 from .config import Settings
 from .errors import ConversionError, JobError
-from .formats import FORMATS, LIBRARY_FILES, PREVIEW, RESULT_CONTENT_TYPE
+from .formats import FORMATS, LIBRARY_FILES, MODEL_3D, PREVIEW, RESULT_CONTENT_TYPE
 from .plan2cad import library
 
 log = logging.getLogger(__name__)
@@ -105,6 +105,8 @@ def _process(doc: dict, settings: Settings) -> dict:
     os.makedirs(directory)
     try:
         _check_disk(0, settings)
+        if doc["operations"] == ["inspect"]:
+            return _inspect(doc, directory, settings)
         path = os.path.join(directory, "input." + ext)
         _download(doc["source_url"], path, settings, symbol_library=check)
         if check:
@@ -115,6 +117,8 @@ def _process(doc: dict, settings: Settings) -> dict:
         libraries = _libraries(doc.get("library_urls") or [], directory, settings)  # only with vectorize
         result = _convert(doc["operations"], ext, path, directory, doc["file_name"], preview, settings,
                           doc.get("options") or {}, vectorized, libraries, deadline, doc.get("reviewer"))
+        if "extract" in doc["operations"] and FORMATS[ext][0] == MODEL_3D and (doc.get("want_tables") or doc.get("cache_key")):
+            result.update(_model_extras(ext, path, doc, settings, result["warnings"]))
         if "vectorize" in doc["operations"]:
             _upload(doc["result_url"], vectorized, RESULT_CONTENT_TYPE, "result")
             result["result_content_type"] = RESULT_CONTENT_TYPE
@@ -230,6 +234,72 @@ def _convert(operations: list[str], ext: str, path: str, directory: str, name: s
         log.exception("Conversion failed")
         raise JobError("unreadable", f"The file could not be processed: {type(e).__name__}: {str(e)[:300]}") from None
     return result
+
+
+def _model_extras(ext: str, path: str, doc: dict, settings: Settings, warnings: list[str]) -> dict:
+    """With extract of a 3D model: the element tables if asked for, and the inspection model kept under the job's
+    cache_key, so that the first inspect job is quick. Neither fails the job: the markdown is what extract is for."""
+    from .model3d import build, cache, tables
+
+    try:
+        scene = None
+        if doc.get("cache_key") or (doc.get("want_tables") and FORMATS[ext][1] == "brep"):
+            scene, _ = cache.get_or_build(settings.model_cache(), doc.get("cache_key"), settings.model_cache_mb,
+                                          lambda: build.build(ext, path))
+        if not doc.get("want_tables"):
+            return {}
+        found, more = tables.tables(ext, path, scene)
+        warnings += more
+        return {"tables": found} if found else {}
+    except JobTimeoutException:
+        raise
+    except MemoryError:
+        warnings.append("The element tables and the inspection model need more memory than allowed")
+    except Exception as e:  # parsers raise arbitrary exception types for broken input
+        log.exception("Model tables failed")
+        warnings.append(f"The element tables could not be read: {type(e).__name__}: {str(e)[:200]}")
+    return {}
+
+
+def _inspect(doc: dict, directory: str, settings: Settings) -> dict:
+    """Operation inspect: the views and measurements asked for, from the inspection model of the job's file and of
+    its further models. A model kept under its cache_key is used as it is, without downloading the file."""
+    from .model3d import build, cache, inspect
+    from .model3d.scene import Scene
+
+    models = [{"file_name": doc["file_name"], "source_url": doc["source_url"], "cache_key": doc.get("cache_key")}]
+    models += doc["inspect"].get("models") or []
+    scenes, names = [], []
+    for n, model in enumerate(models):
+        name = os.path.basename(model["file_name"].replace("\\", "/"))
+        ext = PurePosixPath(name).suffix.lstrip(".").lower()
+        if ext not in FORMATS or FORMATS[ext][0] != MODEL_3D:
+            raise JobError("unsupported", f"The operation 'inspect' is for 3D models, not for '{ext}' files")
+
+        def make(model=model, ext=ext, n=n):
+            path = os.path.join(directory, f"model-{n}.{ext}")
+            _download(model["source_url"], path, settings)
+            return build.build(ext, path)
+
+        try:
+            scene, _ = cache.get_or_build(settings.model_cache(), model.get("cache_key"), settings.model_cache_mb,
+                                          make)
+        except (JobTimeoutException, JobError):
+            raise
+        except ConversionError as e:
+            raise JobError("unreadable", f"{name}: {e}") from None
+        except MemoryError:
+            raise JobError("out_of_memory", "The model needs more memory than allowed") from None
+        except Exception as e:  # parsers raise arbitrary exception types for broken input
+            log.exception("Building the inspection model failed")
+            raise JobError("unreadable", f"{name} could not be read: {type(e).__name__}: {str(e)[:300]}") from None
+        scenes.append(scene)
+        names.append(name)
+    scene = Scene.combine(scenes, names) if len(scenes) > 1 else scenes[0]
+    try:
+        return {"inspection": inspect.answer(scene, doc["inspect"]["requests"]), "warnings": []}
+    except MemoryError:
+        raise JobError("out_of_memory", "The model needs more memory than allowed") from None
 
 
 def _upload(url: str, path: str, content_type: str, what: str) -> None:

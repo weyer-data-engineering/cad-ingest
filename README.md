@@ -113,6 +113,27 @@ DWG files are read with LibreDWG, B-rep models with OpenCascade, IFC with IfcOpe
 meshes with trimesh. Native formats of SolidWorks, Inventor, CATIA, Revit and similar programs are not supported;
 export them to STEP, IFC or DXF first.
 
+### Questions about 3D models
+
+Operation `inspect` answers questions about a 3D model, for example from an AI assistant that has the model in front
+of it. The worker builds an inspection model of the file once (every part instance with a stable id, its name, type,
+storey or assembly and material) and keeps it on disk, so the next questions take a second or two:
+
+- **Views**: shaded PNG images from any direction, with chosen parts highlighted and numbered (the rest drawn faintly,
+  so that hidden parts show through), parts hidden or shown alone, sections, and floor plans of a storey with the
+  names of its rooms. Rendered with OpenGL on the CPU (Mesa llvmpipe), no GPU needed.
+- **Measurements**: sizes, areas and volumes, distances between parts, clashes and clearances (also between two
+  models, such as the ventilation and the architecture of a building), bores, wall thickness, sections and mass.
+- **Element tables** (`extract` with `tables`): IFC elements with all their properties and quantities, CAD parts with
+  sizes and holes, and the PMI of STEP AP242 files, for answers in SQL.
+
+![A pump group highlighted in a process plant module](docs/images/inspect-highlight.png)
+
+![Floor plan of a storey with its rooms](docs/images/inspect-plan.png)
+
+The plant module is a simulated example; the floor plan shows the Duplex Apartment test model of buildingSMART
+International (CC BY 4.0). See [Inspecting a 3D model](docs/api.md#inspecting-a-3d-model).
+
 The Markdown that `cad-ingest mounting-plate.dxf out/` writes for a small test drawing:
 
 ```markdown
@@ -344,7 +365,11 @@ The container image bundles third-party software under its own licences:
 | Tesseract models `tessdata_best` 4.1.0 (German, English) | Apache 2.0 | data files read by Tesseract |
 | RapidOCR, ONNX Runtime | Apache 2.0 / MIT | libraries that run the text spotting models |
 | PaddleOCR models PP-OCRv6 small (text detection, recognition) and the mobile v2.0 text direction classifier | Apache 2.0 | data files, fetched and checked when the image is built |
-| pyclipper, Shapely, OmegaConf, colorlog, PyYAML, six, requests, tqdm | MIT / BSD 3-clause / Apache 2.0 / MPL 2.0 and MIT (tqdm) | libraries RapidOCR uses |
+| Mesa (libEGL, llvmpipe) | MIT | OpenGL without a display or GPU, for the views of `inspect` |
+| moderngl, glcontext | MIT | Python extensions that drive OpenGL |
+| python-fcl (FCL, libccd, Octomap) | BSD 3-clause | distances and collisions of `inspect` |
+| manifold3d | Apache 2.0 | overlap volumes of clashes |
+| pyclipper, Shapely (GEOS: LGPL 2.1 shared library), OmegaConf, colorlog, PyYAML, six, requests, tqdm | MIT / BSD 3-clause / Apache 2.0 / MPL 2.0 and MIT (tqdm) | libraries RapidOCR and the sections of `inspect` use |
 | OpenCV, pypdfium2 (PDFium) | Apache 2.0 / BSD 3-clause | Python extensions |
 | scikit-image, SciPy, RQ | BSD 3-clause / BSD 2-clause | libraries |
 | matplotlib | PSF-compatible (BSD-style) | PDF rendering |

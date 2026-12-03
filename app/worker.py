@@ -1,5 +1,5 @@
-"""Worker entry point: `python -m app.worker` runs a pool of MAX_CONCURRENT_CONVERSIONS RQ workers, each forking one
-work-horse per job. `python -m app.worker check` is the health check (exit 0 if a worker of this host is registered).
+"""Worker entry point: `python -m app.worker` runs a pool of MAX_CONCURRENT_CONVERSIONS RQ workers on all queues plus
+INSPECT_WORKERS on questions about 3D models only, each forking one work-horse per job. `python -m app.worker check` is the health check (exit 0 if a worker of this host is registered).
 
 The conversion runs in the work-horse, which RQ kills at the job timeout and which is the OOM killer's first victim and
 address-space capped (see `limit_process`). What happens when a horse or a whole worker is lost:
@@ -86,6 +86,28 @@ class CadWorker(Worker):
         store.finish(job.args[0], "failed", error=error.as_dict())
 
 
+class CadWorkerPool(WorkerPool):
+    """Keeps `inspect_workers` of its workers on the inspect queue alone, so that a question about a model is answered
+    while all other workers convert large files; the other workers take questions too when they are free."""
+
+    def __init__(self, queues, *args, inspect_workers: int = 0, **kwargs):
+        super().__init__(queues, *args, **kwargs)
+        self.num_workers += inspect_workers
+        self._inspect_workers = inspect_workers
+        self._inspectors: set[str] = set()
+
+    def get_worker_process(self, name, *args, **kwargs):
+        self._inspectors &= set(self.worker_dict)  # dead workers are replaced through here
+        if len(self._inspectors) >= self._inspect_workers:
+            return super().get_worker_process(name, *args, **kwargs)
+        self._inspectors.add(name)
+        queues, self._queue_names = self._queue_names, [store.INSPECT]
+        try:
+            return super().get_worker_process(name, *args, **kwargs)
+        finally:
+            self._queue_names = queues
+
+
 def registered() -> bool:
     """True if a worker of this host is registered in Redis."""
     try:
@@ -110,18 +132,30 @@ def load_libraries(settings: Settings) -> None:
                              "default": [lib.id for lib in defaults]})
 
 
+def clean_temp(settings: Settings) -> None:
+    """Removes what horses that were killed left behind: job dirs and half-written models. The kept models stay, so
+    that a restart does not make the next question about a model read the file again."""
+    cache = os.path.abspath(settings.model_cache())
+    for stale in glob.glob(os.path.join(tempfile.gettempdir(), "cad-*")):
+        if os.path.abspath(stale) != cache:
+            shutil.rmtree(stale, ignore_errors=True)
+    for part in glob.glob(os.path.join(cache, "*.part")):
+        with suppress(OSError):
+            os.remove(part)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if sys.argv[1:] == ["check"]:
         sys.exit(0 if registered() else 1)
     settings = Settings.from_env()
-    for stale in glob.glob(os.path.join(tempfile.gettempdir(), "cad-*")):  # left by horses that were killed
-        shutil.rmtree(stale, ignore_errors=True)
+    clean_temp(settings)
     load_libraries(settings)
     # A connection of its own: RQ raises the socket timeout of the one it gets, for its blocking reads.
-    WorkerPool([store.CALLBACKS, store.INTERACTIVE, store.BULK], redis.Redis.from_url(settings.redis_url),
-               num_workers=settings.max_concurrent_conversions, worker_class=CadWorker,
-               exception_handlers=[on_abandoned]).start()
+    CadWorkerPool([store.CALLBACKS, store.INSPECT, store.INTERACTIVE, store.BULK],
+                  redis.Redis.from_url(settings.redis_url), num_workers=settings.max_concurrent_conversions,
+                  inspect_workers=settings.inspect_workers, worker_class=CadWorker,
+                  exception_handlers=[on_abandoned]).start()
 
 
 if __name__ == "__main__":

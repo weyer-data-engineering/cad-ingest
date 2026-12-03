@@ -7,6 +7,24 @@ and versions follow [Semantic Versioning](https://semver.org/): the job API stay
 
 ### Added
 
+- Job operation `inspect`: views and measurements of a 3D model, so that a client (such as an AI assistant) can look
+  at a model and answer questions about it. The worker builds an inspection model of the file once, with a stable id
+  for every part instance (the IFC GlobalId, `P1`, `P2`, ... for CAD parts and mesh nodes), and keeps it on disk under
+  the job's new `cache_key` (`MODEL_CACHE_DIR`, `MODEL_CACHE_MB`), so later jobs answer without reading the file
+  again. Views are PNG images rendered with OpenGL on the CPU (Mesa llvmpipe, new in the image): any direction,
+  highlighted and numbered parts with the rest drawn faintly, hidden or isolated parts, sections and floor plans of a
+  storey (highlighted parts show also above the cut, such as ducts below the ceiling). Questions have a queue of their own (`cad-inspect`) and `INSPECT_WORKERS` workers that take only them
+  (default 1, chart `worker.inspectWorkers`), so an answer never waits for a long conversion; `GET /health` counts
+  them under `queued.inspect`. A restarted worker keeps the models it has kept. Measurements: overview, parts (sizes, areas, volumes), distance, clashes and clearances, holes (B-rep),
+  wall thickness, sections and mass. Parts are chosen with selectors (`type:IfcDoor & storey:Level 2`). Up to three
+  further model files can be inspected together with the job's file (`inspect.models`), for clashes between trades.
+  A request that cannot be answered gets an error of its own (`docs/api.md#inspecting-a-3d-model`).
+- `extract` with the new `tables` option adds element tables for IFC and B-rep models: IFC elements with storey,
+  material and type, all their property and quantity values and the storeys; CAD parts with sizes, volumes and holes,
+  and the semantic PMI of STEP AP242 files. `POST /jobs/status` leaves out `tables` and `inspection` as it leaves out
+  `markdown`. An `extract` job with a `cache_key` also builds the inspection model, ready for the first question.
+- STEP files are read with their semantic PMI (GD&T), which the inspection model and the tables use.
+
 - `reviewer.user` (optional): whom the calls to the reviewer model are made for. It is sent as the `user` of each
   call, by which a LiteLLM proxy books and limits spend. A release without it ignores the field.
 - Job operation `check_library`: a client has a symbol library (a ZIP or a DXF) checked before it uses it. The worker

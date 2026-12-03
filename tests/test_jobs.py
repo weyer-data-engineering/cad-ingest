@@ -1,5 +1,6 @@
 """The job service end to end: the API in-process, real Redis, real worker processes, a local HTTP server that plays
 the storage and the client (see conftest.py)."""
+import base64
 import os
 import signal
 import socket
@@ -115,7 +116,7 @@ def test_health(api, origin, worker):
     submit(api, origin, "drawing.dxf", "b", priority="bulk")
     body = api.get("/health").json()
     assert (body["status"], body["redis"], body["workers"]) == ("ok", "ok", 0)
-    assert body["queued"] == {"interactive": 1, "bulk": 1} and body["running"] == 0
+    assert body["queued"] == {"interactive": 1, "bulk": 1, "inspect": 0} and body["running"] == 0
     worker()
     assert api.get("/health").json()["workers"] >= 1
 
@@ -321,6 +322,18 @@ def test_worker_limits_its_horses():
     assert out == [str(1234 * 2**20), "1000"]
 
 
+def test_restart_keeps_the_model_cache(tmp_path, monkeypatch):
+    from app.worker import clean_temp
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    job, cache = tmp_path / "cad-1234", tmp_path / "cad-ingest-models"
+    for folder in (job, cache):
+        folder.mkdir()
+    (cache / "model.npz").write_bytes(b"x")
+    (cache / "tmp1.part").write_bytes(b"x")
+    clean_temp(Settings())
+    assert not job.exists() and [p.name for p in cache.iterdir()] == ["model.npz"]
+
+
 def test_memory_limit_default_from_cgroup(tmp_path, monkeypatch):
     limit = tmp_path / "memory.max"
     monkeypatch.setattr(config, "CGROUP_MEMORY_FILES", (str(limit), str(tmp_path / "missing")))
@@ -332,3 +345,82 @@ def test_memory_limit_default_from_cgroup(tmp_path, monkeypatch):
     assert Settings().worker_memory_mb() == 8192
     limit.write_text("9223372036854771712\n")  # cgroup v1 "unlimited"
     assert Settings().worker_memory_mb() == 8192
+
+
+def test_inspect_answers_views_and_measurements(api, origin, worker, tmp_path):
+    worker(MODEL_CACHE_DIR=tmp_path)
+    requests = [{"type": "view", "direction": "front", "highlight": ["P2"], "width": 300, "height": 200},
+                {"type": "measure", "measure": "distance", "parts": ["P1"], "to": ["P2"]},
+                {"type": "measure", "measure": "thickness"}]
+    body = {"operations": ["inspect"], "preview_url": None, "cache_key": "assembly:1",
+            "inspect": {"requests": requests}}
+    job = wait_for_status(api, submit(api, origin, "assembly.step", "inspect-1", **body).json()["id"], *TERMINAL)
+    assert job["status"] == "succeeded", job
+    view, distance, thickness = job["inspection"]["results"]
+    assert base64.b64decode(view["image"]).startswith(b"\x89PNG") and view["legend"][0]["id"] == "P2"
+    assert distance["distance"] == pytest.approx(40) and distance["units"]["length"] == "mm"
+    assert "needs selectors" in thickness["error"]  # one request failing leaves the others answered
+    assert origin.hits["assembly.step"] == 1
+    # The model is kept under its cache key: the next job does not download the file again
+    origin.source_status["assembly.step"] = [404] * 5
+    job = wait_for_status(api, submit(api, origin, "assembly.step", "inspect-2", **body).json()["id"], *TERMINAL)
+    assert job["status"] == "succeeded" and origin.hits["assembly.step"] == 1
+    status = api.post("/jobs/status", json={"ids": [job["id"]]}).json()["jobs"][0]
+    assert "inspection" not in status
+
+
+def test_inspect_does_not_wait_for_conversions(api, origin, worker, tmp_path):
+    """A question about a model has a worker of its own: it is answered while the only conversion slot is busy."""
+    worker(MAX_CONCURRENT_CONVERSIONS=1, MODEL_CACHE_DIR=tmp_path)
+    body = {"operations": ["inspect"], "preview_url": None, "cache_key": "assembly:1",
+            "inspect": {"requests": [{"type": "measure", "measure": "overview"}]}}
+    first = wait_for_status(api, submit(api, origin, "assembly.step", "warm", **body).json()["id"], *TERMINAL)
+    assert first["status"] == "succeeded", first
+    origin.gate.clear()  # conversions hang in their download, the cached model needs none
+    submit(api, origin, "box.stl", "slow-1")
+    submit(api, origin, "box.stl", "slow-2")
+    until(lambda: origin.hits["box.stl"] >= 1)
+    job = wait_for_status(api, submit(api, origin, "assembly.step", "asked", **body).json()["id"], *TERMINAL)
+    assert job["status"] == "succeeded" and origin.hits["box.stl"] == 1
+    origin.gate.set()
+
+
+def test_inspect_combines_models(api, origin, worker):
+    worker()
+    body = {"operations": ["inspect"], "preview_url": None,
+            "inspect": {"models": [{"file_name": "box.stl", "source_url": origin.url("/src/box.stl")}],
+                        "requests": [{"type": "measure", "measure": "overview"}]}}
+    job = wait_for_status(api, submit(api, origin, "wall.ifc", "combined", **body).json()["id"], *TERMINAL)
+    assert job["status"] == "succeeded", job
+    overview = job["inspection"]["results"][0]
+    assert overview["files"] == ["wall.ifc", "box.stl"] and overview["parts"] == 2
+    assert job["inspection"]["model"]["unit"] == "m"  # of the first file, which the lengths follow
+
+
+def test_extract_with_tables_and_a_cache_key(api, origin, worker, tmp_path):
+    worker(MODEL_CACHE_DIR=tmp_path)
+    job_id = submit(api, origin, "wall.ifc", operations=["extract"], preview_url=None, tables=True,
+                    cache_key="wall:1").json()["id"]
+    job = wait_for_status(api, job_id, *TERMINAL)
+    assert job["status"] == "succeeded" and {t["name"] for t in job["tables"]} >= {"elements", "properties"}
+    assert len(os.listdir(tmp_path)) == 1  # the inspection model is ready for the first question
+    assert "tables" not in api.post("/jobs/status", json={"ids": [job_id]}).json()["jobs"][0]
+    # A model without element tables answers without the field: the request's flag is not the result
+    job = wait_for_status(api, submit(api, origin, "box.stl", "mesh", operations=["extract"], preview_url=None,
+                                      tables=True).json()["id"], *TERMINAL)
+    assert job["status"] == "succeeded" and "tables" not in job
+
+
+def test_inspect_validation(api, origin):
+    inspect = {"requests": [{"type": "view"}]}
+    assert submit(api, origin, "box.stl", operations=["inspect", "extract"], inspect=inspect).status_code == 400
+    assert submit(api, origin, "box.stl", operations=["inspect"]).status_code == 400  # without requests
+    assert submit(api, origin, "box.stl", inspect=inspect).status_code == 400  # requests without the operation
+    assert submit(api, origin, "drawing.dxf", operations=["inspect"], inspect=inspect).status_code == 415
+    assert submit(api, origin, "box.stl", operations=["preview"], tables=True).status_code == 400
+    assert submit(api, origin, "box.stl", operations=["inspect"],
+                  inspect={"requests": [{"type": "measure"}]}).status_code == 400
+    other = {"file_name": "drawing.dxf", "source_url": origin.url("/src/drawing.dxf")}
+    assert submit(api, origin, "box.stl", operations=["inspect"],
+                  inspect={**inspect, "models": [other]}).status_code == 415
+    assert submit(api, origin, "box.stl", operations=["inspect"], inspect=inspect).status_code == 202
