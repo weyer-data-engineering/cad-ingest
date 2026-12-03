@@ -18,7 +18,7 @@ from rq.job import Job
 
 from . import store
 from .config import RETRY_AFTER_SECONDS, VERSION, Settings
-from .formats import FORMATS, LIBRARY_FILES, SCAN_2D, formats_by_kind
+from .formats import FORMATS, LIBRARY_FILES, MODEL_3D, SCAN_2D, formats_by_kind
 from .plan2cad.features import Features
 
 logging.basicConfig(level=logging.INFO)
@@ -99,12 +99,74 @@ class Reviewer(BaseModel):
     user: str | None = Field(default=None, min_length=1, max_length=256)
 
 
+Selector = Annotated[str, Field(min_length=1, max_length=300)]
+Selectors = Annotated[list[Selector], Field(min_length=1, max_length=50)]
+
+
+class Section(BaseModel):
+    axis: Literal["x", "y", "z"] = "z"
+    at: float  # metres, model coordinates
+    keep: Literal["below", "above"] = "below"  # the side of the plane that stays
+
+
+class InspectRequest(BaseModel):
+    """One view or measurement of operation "inspect" (docs/api.md, Inspecting a 3D model)."""
+
+    type: Literal["view", "measure"]
+    # view
+    direction: Literal["iso", "iso_front_left", "iso_back_right", "iso_back_left", "front", "back", "left", "right",
+                       "top", "bottom", "plan"] | Annotated[list[float], Field(min_length=3, max_length=3)] | None = None
+    highlight: Selectors | None = None
+    highlight_2: Selectors | None = None
+    show_only: Selectors | None = None
+    hide: Selectors | None = None
+    section: Section | None = None
+    storey: str | None = Field(default=None, max_length=200)
+    cut_height: float | None = Field(default=None, ge=0, le=20)
+    focus: bool | None = None
+    labels: bool | None = None
+    width: int | None = Field(default=None, ge=200, le=2000)
+    height: int | None = Field(default=None, ge=200, le=2000)
+    # measure
+    measure: Literal["overview", "parts", "distance", "clashes", "holes", "thickness", "section", "mass"] | None = None
+    parts: Selectors | None = None
+    to: Selectors | None = None
+    tolerance: float | None = Field(default=None, ge=0)
+    clearance: float | None = Field(default=None, ge=0)
+    axis: Literal["x", "y", "z"] | None = None
+    at: float | None = None
+    density: float | None = Field(default=None, gt=0, le=30_000)
+    limit: int | None = Field(default=None, ge=1, le=1000)
+    pins: bool | None = None
+
+    @model_validator(mode="after")
+    def _measure_named(self) -> "InspectRequest":
+        if self.type == "measure" and self.measure is None:
+            raise ValueError("a request of type 'measure' names the measurement in 'measure'")
+        return self
+
+
+class OtherModel(BaseModel):
+    """A further model file inspected together with the job's file, such as the ventilation next to the
+    architecture of the same building."""
+
+    file_name: str = Field(min_length=1, max_length=512)
+    source_url: Url
+    cache_key: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class InspectOptions(BaseModel):
+    requests: list[InspectRequest] = Field(min_length=1, max_length=8)
+    models: list[OtherModel] | None = Field(default=None, max_length=3)
+
+
 class JobRequest(BaseModel):
     external_id: str = Field(min_length=1, max_length=255)
     file_name: str = Field(min_length=1, max_length=512)
     source_url: str = Field(pattern=r"^https?://")
     # check_library: the file is a symbol library to read and describe, not a drawing; it stands alone
-    operations: list[Literal["extract", "preview", "vectorize", "check_library"]] = Field(min_length=1)
+    # inspect: views and measurements of a 3D model (see InspectOptions); it stands alone
+    operations: list[Literal["extract", "preview", "vectorize", "check_library", "inspect"]] = Field(min_length=1)
     preview_url: str | None = Field(default=None, pattern=r"^https?://")
     result_url: str | None = Field(default=None, pattern=r"^https?://")
     options: VectorizeOptions | None = None
@@ -115,11 +177,22 @@ class JobRequest(BaseModel):
     priority: Literal["interactive", "bulk"] = "interactive"
     # Asked about the texts and symbols to check (vectorize); kept only until the job ends, never returned or logged
     reviewer: Reviewer | None = None
+    # extract of an IFC or B-rep model: also the element tables (elements, properties, parts, holes, PMI)
+    tables: bool = False
+    # Names this version of the file (for example its id and content hash): the worker keeps the inspection model
+    # of a 3D file under it, built by extract or inspect, so that later inspect jobs do not read the file again
+    cache_key: str | None = Field(default=None, min_length=1, max_length=200)
+    inspect: InspectOptions | None = None
 
     @model_validator(mode="after")
     def _uploads_need_a_target(self) -> "JobRequest":
-        if "check_library" in self.operations and set(self.operations) != {"check_library"}:
-            raise ValueError("the operation 'check_library' cannot be combined with other operations")
+        for alone in ("check_library", "inspect"):
+            if alone in self.operations and set(self.operations) != {alone}:
+                raise ValueError(f"the operation '{alone}' cannot be combined with other operations")
+        if ("inspect" in self.operations) != (self.inspect is not None):
+            raise ValueError("the operation 'inspect' needs 'inspect', and 'inspect' is only for that operation")
+        if self.tables and "extract" not in self.operations:
+            raise ValueError("tables are for the operation 'extract'")
         if "preview" in self.operations and not self.preview_url:
             raise ValueError("preview_url is required for the operation 'preview'")
         if "vectorize" in self.operations and not self.result_url:
@@ -137,6 +210,9 @@ def submit(body: JobRequest, response: Response) -> dict:
     name = os.path.basename(body.file_name.replace("\\", "/"))
     ext = PurePosixPath(name).suffix.lstrip(".").lower()
     kind = _kind(ext, body.operations)
+    for other in body.inspect.models or [] if body.inspect else []:
+        _kind(PurePosixPath(os.path.basename(other.file_name.replace("\\", "/"))).suffix.lstrip(".").lower(),
+              body.operations)
     _check_libraries(body.options.libraries if body.options else None)
     if sum(store.queued_count().values()) >= Settings.from_env().max_queued_jobs:
         raise _busy("Too many jobs are queued, please retry later")
@@ -145,7 +221,9 @@ def submit(body: JobRequest, response: Response) -> dict:
         "operations": sorted(set(body.operations)), "source_url": body.source_url, "preview_url": body.preview_url,
         "result_url": body.result_url, "options": body.options.model_dump() if body.options else None,
         "library_urls": body.library_urls, "callback_url": body.callback_url, "priority": body.priority,
-        "reviewer": body.reviewer.model_dump() if body.reviewer else None})
+        "reviewer": body.reviewer.model_dump() if body.reviewer else None, "tables": body.tables,
+        "cache_key": body.cache_key,
+        "inspect": body.inspect.model_dump(exclude_none=True) if body.inspect else None})
     if not created:
         response.status_code = 200
         return store.view(doc)
@@ -165,6 +243,8 @@ def _kind(ext: str, operations: list[str]) -> str | None:
         return None
     if ext not in FORMATS:
         raise HTTPException(415, f"Unsupported file extension '{ext}'")
+    if "inspect" in operations and FORMATS[ext][0] != MODEL_3D:
+        raise HTTPException(415, f"The operation 'inspect' is for 3D models, not for '{ext}' files")
     scan = FORMATS[ext][0] == SCAN_2D
     if scan != ("vectorize" in operations):  # a photo is only read when asked for: it takes a while
         raise HTTPException(415, f"'{ext}' files need the operation 'vectorize'" if scan
@@ -181,16 +261,20 @@ def _check_libraries(ids: list[str] | None) -> None:
             raise HTTPException(400, f"Unknown symbol library: {', '.join(unknown)} (installed: {', '.join(known)})")
 
 
+LARGE_FIELDS = ("markdown", "tables", "library", "inspection")
+
+
 class StatusRequest(BaseModel):
     ids: list[str] = Field(max_length=500)
 
 
 @jobs.post("/status")
 def job_status(body: StatusRequest) -> dict:
-    """Status of many jobs in one request (for reconciliation): like GET /jobs/<id> but without the markdown and the
-    checked library, which can be large; GET returns them for the jobs that succeeded."""
+    """Status of many jobs in one request (for reconciliation): like GET /jobs/<id> but without the markdown, the
+    tables, the checked library and the inspection, which can be large; GET returns them for the jobs that
+    succeeded."""
     docs = store.get_many(body.ids)
-    return {"jobs": [{k: v for k, v in store.view(doc).items() if k not in ("markdown", "library")}
+    return {"jobs": [{k: v for k, v in store.view(doc).items() if k not in LARGE_FIELDS}
                      for doc in docs if doc],
             "missing": [i for i, doc in zip(body.ids, docs) if not doc]}
 

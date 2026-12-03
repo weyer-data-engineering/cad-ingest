@@ -32,8 +32,10 @@ RUN for lang in eng deu; do \
 		8407331d6aa0229dc927685c01a7938fc5a641d1a9524f74838cdac599f0d06e deu.traineddata | sha256sum -c -
 
 FROM ubuntu:24.04 AS python-deps
+# build-essential and python3.12-dev: moderngl publishes no arm64 wheel, so pip builds it there (this stage only)
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends python3.12 python3.12-venv ca-certificates \
+	&& apt-get install -y --no-install-recommends python3.12 python3.12-venv python3.12-dev build-essential \
+		ca-certificates \
 	&& rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 # The PP-OCRv6 text detection and recognition models (Apache 2.0) are fetched and checked (SHA-256) by RapidOCR while
@@ -49,15 +51,18 @@ LABEL org.opencontainers.image.title="cad-ingest" \
       org.opencontainers.image.licenses="Apache-2.0"
 # curl: compose/Kubernetes health checks. libgl1: the OpenCascade libraries link against it. fonts: text in drawings.
 # tesseract (Apache 2.0, called as a separate process): reads the texts on photos and scans of drawings.
+# libegl1, libegl-mesa0, libgl1-mesa-dri (Mesa, MIT): OpenGL without a display or GPU (llvmpipe) for the views of
+# operation inspect.
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends python3.12 curl ca-certificates libgl1 fonts-dejavu-core \
-		tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
+		tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng libegl1 libegl-mesa0 libgl1-mesa-dri \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& useradd --system --uid 10001 --no-create-home cad
 COPY --from=python-deps /opt/venv /opt/venv
 COPY --from=libredwg /opt/libredwg/bin/dwg2dxf /usr/local/bin/dwg2dxf
 COPY --from=tessdata /tessdata/ /usr/share/tesseract-ocr/5/tessdata/
 ENV PATH=/opt/venv/bin:$PATH \
+    EGL_PLATFORM=surfaceless \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     HOME=/tmp

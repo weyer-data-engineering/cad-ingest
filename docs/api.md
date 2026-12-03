@@ -31,13 +31,16 @@ JSON. If `API_TOKEN` is set, every `/jobs` call needs `Authorization: Bearer <to
 | `external_id` | idempotency key: an existing job with the same key that is not finished (`queued`, `running`) is returned instead of a second one |
 | `file_name` | its extension decides the format (see Formats); for `check_library` it is `.zip` or `.dxf` |
 | `source_url` | presigned `GET` of the original |
-| `operations` | `extract`, `preview` and/or `vectorize`, at least one. `vectorize` is required for photos and scans and allowed only for them. Or `check_library` alone: the file is a symbol library to read and describe (see [Checking a library](#checking-a-library)) |
+| `operations` | `extract`, `preview` and/or `vectorize`, at least one. `vectorize` is required for photos and scans and allowed only for them. Or `check_library` alone: the file is a symbol library to read and describe (see [Checking a library](#checking-a-library)). Or `inspect` alone, for 3D models: views and measurements (see [Inspecting a 3D model](#inspecting-a-3d-model)) |
 | `preview_url` | presigned `PUT` target of the preview, required with `preview`. The converter sends `Content-Type` `application/pdf` (2D, photos and scans) or `model/gltf-binary` (3D) |
 | `result_url` | presigned `PUT` target of the ZIP of `vectorize` (`Content-Type` `application/zip`), required with `vectorize` |
 | `options` | optional, for `vectorize`: `paper` the drawing is printed on (`A0` ... `A4`, default `A3`), `scale` denominator (e.g. `50` for 1:50; read from the title block if not set), `dpi` of a scan without visible paper edges, `drawing`: `building` (floor plan, section), `pid` (P&ID), `electrical` (circuit diagram), `site` (site plan) or `auto` (default, recognised from the texts by the built-in [profiles](profiles.md)), `libraries`: ids of installed symbol libraries to recognise symbols from (see `GET /libraries`; at most 20, earlier ones win on equal block names; default: `DEFAULT_SYMBOL_LIBRARIES`); each is used on the kind of drawing it is for (`drawing`: P&IDs, floor plans), `pages`: the pages of a PDF or TIFF to convert, counted from 1 (default: all, at most `MAX_SCAN_PAGES`), `on` and `off`: steps of the recognition to switch on or off by name, at most 20 in each (listed below the table; `400` for an unknown name). For `check_library`: `self_test` (default `false`) also tests the library on simulated scans and photos, which takes from half a minute to the whole time limit of the job (see [Checking a library](#checking-a-library)), and `scale` is then the drawing scale for a library of real-size blocks (default `50`) |
 | `library_urls` | optional, only with `vectorize`: presigned `GET`s of symbol libraries the job brings along, a library ZIP or a DXF (at most 10, each up to `MAX_LIBRARY_SIZE_BYTES`). They come before the installed `libraries`; the default libraries are only used when the job names none at all. See [Symbol libraries](symbol-libraries.md) |
 | `callback_url` | optional, see Callback |
 | `priority` | `interactive` (default) or `bulk` |
+| `tables` | optional, only with `extract` (default `false`): for IFC and B-rep models also the element tables, see [Element tables](#element-tables) |
+| `cache_key` | optional, for 3D models: names this version of the file (for example its id and a hash of its content, at most 200 characters). The worker keeps the inspection model of the file under it, built by `extract` or `inspect`, so that later `inspect` jobs with the same key do not download and read the file again. Use a new key when the file changes |
+| `inspect` | required with `inspect` and only allowed with it: `requests` (1 to 8 views and measurements) and optionally `models`, further model files inspected together with this one, see [Inspecting a 3D model](#inspecting-a-3d-model) |
 | `reviewer` | optional, only with `vectorize`: a vision model behind an OpenAI-compatible endpoint (`base_url` up to `/v1`, `api_key`, `model`, optionally further `headers` such as the customer a LiteLLM proxy books the calls to, and optionally `user`, at most 256 characters, sent as the `user` of each call: whom the calls are made for, by which a LiteLLM proxy books and limits spend), such as a LiteLLM proxy, that is asked about the texts and symbols to check. It sees only a crop around each of them (at most 40 per page); with the step `review_handwriting` also the image of each handwritten note (at most 20 per page, up to 1600 px on its longer side), which can show a large part of the sheet. The key is kept only until the job ends; it is never returned or logged. See `review` below |
 
 The steps of the recognition that `options.on` and `options.off` take (`vectorize` only; see [Steps that can be
@@ -67,6 +70,8 @@ or a file other than a ZIP or DXF for `check_library`; `503` with `Retry-After: 
   "attempts": 1, "operations": ["extract", "preview"], "kind": "DRAWING_2D|MODEL_3D|SCAN_2D", "format": "step",
   "markdown": "...", "preview_content_type": "model/gltf-binary", "result_content_type": "application/zip",
   "library": {"id": "...", "...": "..."},
+  "tables": [{"name": "elements", "description": "...", "columns": [{"name": "id", "type": "TEXT"}], "rows": [["..."]]}],
+  "inspection": {"model": {"...": "..."}, "results": [{"type": "view", "...": "..."}]},
   "warnings": [],
   "error": {"code": "...", "message": "...", "retryable": false}
 }
@@ -74,8 +79,9 @@ or a file other than a ZIP or DXF for `check_library`; `503` with `Retry-After: 
 
 `markdown` is there when the job succeeded and `extract` was requested (it may be empty); `preview_content_type` when it
 succeeded and `preview` was requested (the preview has been uploaded by then); `result_content_type` likewise for
-`vectorize`; `library` when a `check_library` job succeeded (see [Checking a library](#checking-a-library)); `error`
-when it failed. `kind` is not set for `check_library`, since a library is no drawing. Results are kept
+`vectorize`; `library` when a `check_library` job succeeded (see [Checking a library](#checking-a-library)); `tables`
+when `extract` with `tables` found element tables; `inspection` when an `inspect` job succeeded; `error` when it
+failed. `kind` is not set for `check_library`, since a library is no drawing. Results are kept
 for `RESULT_TTL_SECONDS`. `attempts` counts the runs (re-runs after infrastructure failures included).
 
 | `error.code` | Meaning | `retryable` |
@@ -100,9 +106,9 @@ stored result is deleted. A queued or running job is kept as `cancelled` for `RE
 frees its `external_id`. No result is stored and no callback is sent for a cancelled job.
 
 `POST /jobs/status` with `{"ids": ["<job id>", ...]}` (at most 500 ids, `400` above) -> `200 {"jobs": [...], "missing":
-["<id>", ...]}`: the same objects as `GET /jobs/{id}` but without `markdown` and `library`, in one Redis round trip, so
-a reconciler can check thousands of open jobs with a few requests; `missing` are unknown or expired ids. Fetch the
-markdown and the library with `GET /jobs/{id}` for the jobs that succeeded.
+["<id>", ...]}`: the same objects as `GET /jobs/{id}` but without `markdown`, `tables`, `library` and `inspection`, in
+one Redis round trip, so a reconciler can check thousands of open jobs with a few requests; `missing` are unknown or
+expired ids. Fetch these fields with `GET /jobs/{id}` for the jobs that succeeded.
 
 `GET /health` -> `{"status":"ok","version":"...","redis":"ok","queued":{"interactive":n,"bulk":n},"running":n,"workers":n}`
 (`running` counts running jobs, `workers` the registered RQ workers); `503` when Redis is unreachable.
@@ -283,6 +289,123 @@ A PDF page drawn in vectors, such as a CAD export, is read as it is instead of b
 and the markdown lists the layers. `paper` and `dpi` do not apply, and no symbols are placed (`libraries` is empty).
 Its `report.json` has `sheet` `page`, the page size in `sheet_size_mm` and `paper` (`null` where the page is no
 standard size).
+
+## Inspecting a 3D model
+
+Operation `inspect` answers questions about a 3D model (any `MODEL_3D` format) with views and measurements. The worker
+builds an inspection model of the file once: every part instance with a stable id, its name, type, storey or assembly
+path and material, triangulated finely enough to measure on. With a `cache_key` the model stays on the worker's disk
+(`MODEL_CACHE_DIR`, at most `MODEL_CACHE_MB`), so the next job with the same key answers in a second or two without
+downloading the file. An `extract` job with a `cache_key` builds it too, ready for the first question.
+
+```json
+{
+  "external_id": "question-17",
+  "file_name": "Clinic_Architectural.ifc",
+  "source_url": "https://...",
+  "operations": ["inspect"],
+  "cache_key": "file-42:9f86d081",
+  "inspect": {
+    "models": [{"file_name": "Clinic_HVAC.ifc", "source_url": "https://...", "cache_key": "file-43:2c26b46b"}],
+    "requests": [
+      {"type": "view", "direction": "iso", "highlight": ["file:2 & IfcFlowSegment"]},
+      {"type": "view", "direction": "plan", "storey": "Second Floor"},
+      {"type": "measure", "measure": "clashes", "parts": ["IfcFlowSegment"], "to": ["IfcWall", "IfcBeam"],
+       "tolerance": 0.02}
+    ]
+  }
+}
+```
+
+**Units.** Every length in a request and in a result is in the unit of the model: mm for B-rep models (STEP, IGES,
+BREP), m for IFC, and the numbers of the file for meshes, which carry no unit ("file units"). Areas and volumes follow
+(mm², mm³ or m², m³). Coordinates are model coordinates, Z up (meshes in a Y-up format are turned to Z up).
+
+**Parts and selectors.** A part is one placed instance: an IFC element (its id is the `GlobalId`), one instance of a
+CAD part (`P1`, `P2`, ... in reading order, the same in every job and in the element tables), one node of a mesh scene
+(`P1`, ...). Views and measurements choose parts with selectors. A list means any of them; `&` inside one selector
+means all of its terms:
+
+| Selector | Chooses |
+|---|---|
+| `id:P12`, or the id alone | the part with this id |
+| `type:IfcDoor`, or `IfcDoor` | parts of this IFC class and its subclasses (`IfcWall` includes `IfcWallStandardCase`); `part` for CAD parts |
+| `storey:Second Floor` | parts on this storey (exact name, else part of it) |
+| `name:P-301` | parts whose name contains the text (case does not matter) |
+| `path:Pump` | CAD parts whose assembly path contains the text |
+| `material:concrete` | parts whose material contains the text |
+| `file:2` or `file:HVAC` | parts of the second model file (the job's own file is 1), or of the file whose name contains the text |
+| any other text | a part id, else an IFC class if it starts with `Ifc`, else part of a name or assembly path |
+
+IFC spaces and openings are drawn and measured only when a selector asks for them by id or type, or when nothing else
+matches ("Kitchen" is a room). An unknown field (`colour:red`) answers the request with an error.
+
+**More than one file.** `inspect.models` adds up to three further model files, for example the ventilation model next
+to the architecture of the same building, so that clashes between the trades can be found. The files keep their own
+coordinates (IFC files of one project share them); ids that are not unique across the files get the file number in
+front (`2:P14`).
+
+### Views
+
+`{"type": "view", ...}` renders a PNG: orthographic, shaded, with outlines, a scale bar (valid for lengths parallel to
+the image) and the axes.
+
+| Field | |
+|---|---|
+| `direction` | `iso` (default, from front right above), `iso_front_left`, `iso_back_right`, `iso_back_left`, `front` (looking from -Y towards +Y), `back`, `left`, `right`, `top`, `bottom`, `plan` (floor plan, needs `storey`), or a vector `[x, y, z]` pointing from the model towards the viewer |
+| `highlight` | selectors: these parts in orange, numbered; the rest is drawn faintly, so highlighted parts show through walls and casings |
+| `highlight_2` | selectors: a second group in blue, such as the other side of a clash |
+| `show_only` | selectors: draw only these parts (plus the highlighted ones) |
+| `hide` | selectors: leave these parts out |
+| `section` | `{"axis": "x"|"y"|"z", "at": <position>, "keep": "below"|"above"}`: cut the model open at a plane; cut faces are dark |
+| `storey` | with `plan`: the storey whose floor plan is drawn, cut `cut_height` above its elevation (default 1.2 m) and down to 0.3 m below it, with the names of its rooms |
+| `focus` | default `true`: with a highlight, frame the highlighted parts and their surroundings instead of the whole model |
+| `labels` | default: number up to 15 highlighted parts; `true` numbers up to 40, `false` none |
+| `width`, `height` | pixels, 200 to 2000 (default 1400 x 1000) |
+
+Result: `{"type": "view", "content_type": "image/png", "image": "<base64>", "legend": [{"n": 1, "id": "...", "name":
+"...", "type": "...", "visible": true}], "shown_parts": 312, "scale": {"metres_per_pixel": 0.0066, "bar": "1 m"},
+"notes": [...]}`. `legend` maps the numbers in the image to parts; a highlighted part that a section or floor plan cuts
+away has `"n": null, "visible": false`. `notes` name selectors that chose nothing.
+
+### Measurements
+
+`{"type": "measure", "measure": "<name>", ...}`. Measured on the triangulated surface, which follows curved faces to
+within about 0.05 % of the model's size. Every result has `units`.
+
+| `measure` | Fields | Result |
+|---|---|---|
+| `overview` | | size, bounds, number of parts and triangles, parts per type, storeys with elevation and part count (IFC), assemblies, holes and PMI (B-rep) |
+| `parts` | `parts` (all visible if not given), `limit` (default 200) | per part: size, bounds, surface area, volume (closed surfaces only); totals and totals per type |
+| `distance` | `parts`, `to` (both required, different parts) | the smallest distance between the two groups, the two nearest points and the two parts; for one part each also the distance and offset of their centres |
+| `clashes` | `parts` (all visible if not given), `to` (optional: only pairs between the two groups), `tolerance` (overlaps up to this depth count as touching, default 0), `clearance` (also report pairs closer than this) | pairs that overlap, deepest volume first: depth, overlap volume and box; counts per pair of types and per storey; with `clearance` also `close_list`. Overlaps of open surfaces (ducts without end caps) are reported with `"estimate": true` and the overlap of the boxes |
+| `holes` | `parts`, `pins` (also list pins) | B-rep only: cylindrical bores grouped by diameter and depth, with start points and axes; a counterbore shows as a second, wider bore at the same place |
+| `thickness` | `parts` (required, up to 50) | wall or plate thickness from rays sent inwards from 400 points: the most frequent value (`typical`), minimum and where it is, median, maximum |
+| `section` | `axis`, `at` (required), `parts` | the parts the plane cuts, each with cut area, outline size, perimeter and number of pieces |
+| `mass` | `parts`, `density` (kg/m³) | mass from volume and density; without `density` from the material name (steel, stainless steel, aluminium, concrete, timber, ...); parts with layered materials or open surfaces are listed in `without_mass` |
+
+A request that cannot be answered (an unknown storey, a missing field, a selector that chooses nothing for
+`distance`) gets `{"type": ..., "error": "<sentence>"}`; the job still succeeds with the other results. A model file
+that cannot be read fails the job as with `extract` (`unreadable`, `source_unavailable`, ...).
+
+The job's `inspection` is `{"model": {"parts", "kind" (cad, building, mesh), "unit", "size_m", "min_m", "max_m",
+"storeys", "files"}, "results": [...]}`, one result per request, in order.
+
+### Element tables
+
+`extract` with `"tables": true` adds `tables` for IFC and B-rep models, for clients that answer questions with SQL.
+Each table is `{"name", "description", "columns": [{"name", "type": "TEXT"|"REAL"|"INTEGER"}], "rows": [[...]]}`, at most
+200,000 rows each (a warning says when a table was cut). Ids are those of the inspection model, so a row names the part
+that a view highlights or a measurement measures.
+
+| Model | Table | Rows |
+|---|---|---|
+| IFC | `elements` | every element and space: `id` (GlobalId), `ifc_type`, `predefined_type`, `name`, `object_type`, `type_name`, `storey`, `material` (layers joined with " / "), `tag`, `description` |
+| IFC | `properties` | every property and quantity of the elements and their types: `id`, `set`, `property`, `value` (text), `number` (numeric values) |
+| IFC | `storeys` | `id`, `name`, `elevation_m` |
+| B-rep | `parts` | every part instance: `id`, `name`, `assembly`, `colour`, `size_x/y/z`, `center_x/y/z` (mm), `volume` (mm³), `area` (mm²), `holes` |
+| B-rep | `holes` | `part_id`, `kind` (hole or pin), `diameter`, `depth`, start `x/y/z` and `axis_x/y/z` (mm) |
+| STEP AP242 | `pmi` | semantic PMI: dimensions (`value` in mm or degrees, ± tolerances), geometric tolerances (`value` in mm, material condition, datums) and datums |
 
 ## Checking a library
 

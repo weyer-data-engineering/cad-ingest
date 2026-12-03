@@ -54,6 +54,8 @@ spec:
             - name: DEFAULT_SYMBOL_LIBRARIES
               value: {{ . | quote }}
             {{- end }}
+            - name: MODEL_CACHE_MB
+              value: {{ .Values.worker.modelCacheMb | int | quote }}
             {{- with .Values.worker.memoryLimitMb }}
             - name: MEMORY_LIMIT_MB
               value: {{ . | int | quote }}

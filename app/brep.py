@@ -102,6 +102,8 @@ def _read(ext: str, path: str) -> TDocStd_Document:
     reader = STEPCAFControl_Reader() if ext in STEP_EXTS else IGESCAFControl_Reader()
     reader.SetColorMode(True)
     reader.SetNameMode(True)
+    if ext in STEP_EXTS:
+        reader.SetGDTMode(True)  # semantic PMI (AP242) for the inspection model
     if reader.ReadFile(path) != IFSelect_RetDone:
         raise ConversionError(f"Not a readable {'STEP' if ext in STEP_EXTS else 'IGES'} file")
     if not reader.Transfer(doc):

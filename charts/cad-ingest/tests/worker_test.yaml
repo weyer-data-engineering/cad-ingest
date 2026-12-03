@@ -37,6 +37,11 @@ tests:
           content:
             name: MAX_FILE_SIZE_BYTES
             value: "524288000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MODEL_CACHE_MB
+            value: "1024"
       - notContains:
           path: spec.template.spec.containers[0].env
           content:
@@ -70,6 +75,7 @@ tests:
     set:
       worker.resultTtlSeconds: 3600
       worker.memoryLimitMb: 8192
+      worker.modelCacheMb: 0
       worker.ocrLanguages: deu
       worker.defaultSymbolLibraries: acme-pid,din-10628
       worker.extraEnv:
@@ -86,6 +92,11 @@ tests:
           content:
             name: MEMORY_LIMIT_MB
             value: "8192"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MODEL_CACHE_MB
+            value: "0"
       - contains:
           path: spec.template.spec.containers[0].env
           content:

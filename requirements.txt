@@ -16,6 +16,13 @@ networkx==3.7
 pycollada==0.9.3
 ifcopenshell==0.9.0.post1
 fast-simplification==0.2.0
+# Operation inspect: views rendered with OpenGL (moderngl, MIT; Mesa's llvmpipe from the image), distances and
+# collisions (python-fcl, BSD), overlap volumes (manifold3d, Apache 2.0), sections (shapely, BSD; GEOS, LGPL 2.1,
+# as the shared library of its wheel)
+moderngl==5.13.0
+python-fcl==0.7.0.11
+manifold3d==3.5.5
+shapely==2.2.0
 # Photos and scans of drawings (operation vectorize): image processing, OCR through the tesseract CLI, HEIC (decoder-only
 # build, LGPL libheif/libde265, no x265 encoder), PDF scans (PDFium, BSD)
 opencv-python-headless==5.0.0.93

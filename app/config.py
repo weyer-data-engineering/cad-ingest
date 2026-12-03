@@ -30,7 +30,8 @@ def cgroup_memory_limit_bytes() -> int | None:
 @dataclass(frozen=True)
 class Settings:
     """Each field is overridden by the upper-case environment variable of the same name (REDIS_URL, API_TOKEN,
-    OCR_LANGUAGES, SYMBOL_LIBRARIES, DEFAULT_SYMBOL_LIBRARIES, PROFILES: strings, all others: integers)."""
+    OCR_LANGUAGES, SYMBOL_LIBRARIES, DEFAULT_SYMBOL_LIBRARIES, PROFILES, MODEL_CACHE_DIR: strings, all others:
+    integers)."""
 
     redis_url: str = "redis://localhost:6379/0"
     api_token: str = ""  # empty: no authentication
@@ -59,12 +60,21 @@ class Settings:
     max_scan_pages: int = 20
     # Folders with profiles of kinds of drawing added to the built-in ones (separated by ':'): docs/profiles.md.
     profiles: str = ""
+    # Where the inspection models of 3D files are kept between jobs (operation inspect, jobs with a cache_key);
+    # empty: a folder in the temporary directory. 0 MB keeps none.
+    model_cache_dir: str = ""
+    model_cache_mb: int = 1024
 
     @classmethod
     def from_env(cls) -> "Settings":
         """Reads the environment on every call, so tests can change it."""
         return cls(**{f.name: f.type(os.environ[f.name.upper()])
                       for f in fields(cls) if f.name.upper() in os.environ})
+
+    def model_cache(self) -> str:
+        import tempfile
+
+        return self.model_cache_dir or os.path.join(tempfile.gettempdir(), "cad-ingest-models")
 
     def worker_memory_mb(self) -> int:
         """Address-space limit of one conversion: MEMORY_LIMIT_MB, else 85 % of the cgroup limit."""

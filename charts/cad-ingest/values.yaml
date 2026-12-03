@@ -79,6 +79,9 @@ worker:
   # Address-space cap of each conversion in MB. Empty: 85 % of the memory limit. An A0 scan at 300 dpi needs
   # 8 GB of address space (4 GB in use), a phone photo about 1.2 GB in use, most CAD files far less.
   memoryLimitMb: ""
+  # Disk for the inspection models of 3D files (operation inspect), kept in /tmp between jobs so that questions about
+  # one file do not read it again; the oldest are removed beyond this size. Counts towards ephemeral-storage.
+  modelCacheMb: 1024
   # Profiles of kinds of drawing added to the built-in ones: file name (letters, digits, '.', '_', '-', ending in
   # .toml) to TOML text, in the format of docs/profiles.md. A profile with the id of a built-in one replaces it; one
   # that cannot be read fails every conversion of photos and scans. Mounted read-only at /profiles (PROFILES); a
