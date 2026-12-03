@@ -42,6 +42,11 @@ tests:
           content:
             name: MODEL_CACHE_MB
             value: "1024"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: INSPECT_WORKERS
+            value: "1"
       - notContains:
           path: spec.template.spec.containers[0].env
           content:

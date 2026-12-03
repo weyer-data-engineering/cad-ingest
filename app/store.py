@@ -14,8 +14,11 @@ from rq import Queue, Retry
 from .config import Settings
 
 INTERACTIVE, BULK, CALLBACKS = "cad-interactive", "cad-bulk", "cad-callbacks"
+# Questions about a 3D model (operation inspect): someone waits for the answer in a chat, so they have workers of
+# their own (INSPECT_WORKERS) and never wait for a long conversion.
+INSPECT = "cad-inspect"
 LIBRARIES = "cad:libraries"  # the symbol libraries the workers have installed (JSON), written when a worker starts
-QUEUES = {"interactive": INTERACTIVE, "bulk": BULK}
+QUEUES = {"interactive": INTERACTIVE, "bulk": BULK, "inspect": INSPECT}
 ACTIVE = ("queued", "running")
 # A job that waits in the queue for longer than this loses its document (and is dropped by the worker).
 ACTIVE_TTL_SECONDS = 7 * 86_400
@@ -96,12 +99,12 @@ def delete(job_id: str) -> None:
 
 
 def enqueue(doc: dict, delay: int = 0) -> None:
-    """Puts the job on its priority queue. RQ re-runs it (with backoff) when it raises or its worker disappears; the
+    """Puts the job on its priority queue, or on the inspect queue if it inspects a model. RQ re-runs it (with backoff) when it raises or its worker disappears; the
     number of re-runs is what is left of MAX_ATTEMPTS."""
     s = Settings.from_env()
     left = s.max_attempts - doc["attempts"] - 1
     delays = [s.retry_delay_seconds * 4**i for i in range(left)]
-    queue = Queue(QUEUES[doc["priority"]], connection=connection())
+    queue = Queue(INSPECT if "inspect" in doc["operations"] else QUEUES[doc["priority"]], connection=connection())
     kwargs = {"job_id": doc["rq_id"], "job_timeout": s.conversion_timeout_seconds, "result_ttl": 0,
               "failure_ttl": s.result_ttl_seconds, "retry": Retry(max=left, interval=delays) if left > 0 else None}
     if delay:

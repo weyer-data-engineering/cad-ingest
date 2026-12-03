@@ -38,6 +38,7 @@ class Settings:
     max_file_size_bytes: int = 524_288_000
     conversion_timeout_seconds: int = 600
     max_concurrent_conversions: int = 2
+    inspect_workers: int = 1
     min_free_disk_mb: int = 1024
     max_markdown_chars: int = 2_000_000
     # Address-space cap (RLIMIT_AS) per conversion; 0 = derive from the container memory limit.

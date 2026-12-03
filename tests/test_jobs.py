@@ -116,7 +116,7 @@ def test_health(api, origin, worker):
     submit(api, origin, "drawing.dxf", "b", priority="bulk")
     body = api.get("/health").json()
     assert (body["status"], body["redis"], body["workers"]) == ("ok", "ok", 0)
-    assert body["queued"] == {"interactive": 1, "bulk": 1} and body["running"] == 0
+    assert body["queued"] == {"interactive": 1, "bulk": 1, "inspect": 0} and body["running"] == 0
     worker()
     assert api.get("/health").json()["workers"] >= 1
 
@@ -355,6 +355,22 @@ def test_inspect_answers_views_and_measurements(api, origin, worker, tmp_path):
     assert job["status"] == "succeeded" and origin.hits["assembly.step"] == 1
     status = api.post("/jobs/status", json={"ids": [job["id"]]}).json()["jobs"][0]
     assert "inspection" not in status
+
+
+def test_inspect_does_not_wait_for_conversions(api, origin, worker, tmp_path):
+    """A question about a model has a worker of its own: it is answered while the only conversion slot is busy."""
+    worker(MAX_CONCURRENT_CONVERSIONS=1, MODEL_CACHE_DIR=tmp_path)
+    body = {"operations": ["inspect"], "preview_url": None, "cache_key": "assembly:1",
+            "inspect": {"requests": [{"type": "measure", "measure": "overview"}]}}
+    first = wait_for_status(api, submit(api, origin, "assembly.step", "warm", **body).json()["id"], *TERMINAL)
+    assert first["status"] == "succeeded", first
+    origin.gate.clear()  # conversions hang in their download, the cached model needs none
+    submit(api, origin, "box.stl", "slow-1")
+    submit(api, origin, "box.stl", "slow-2")
+    until(lambda: origin.hits["box.stl"] >= 1)
+    job = wait_for_status(api, submit(api, origin, "assembly.step", "asked", **body).json()["id"], *TERMINAL)
+    assert job["status"] == "succeeded" and origin.hits["box.stl"] == 1
+    origin.gate.set()
 
 
 def test_inspect_combines_models(api, origin, worker):

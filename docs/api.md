@@ -110,7 +110,7 @@ frees its `external_id`. No result is stored and no callback is sent for a cance
 one Redis round trip, so a reconciler can check thousands of open jobs with a few requests; `missing` are unknown or
 expired ids. Fetch these fields with `GET /jobs/{id}` for the jobs that succeeded.
 
-`GET /health` -> `{"status":"ok","version":"...","redis":"ok","queued":{"interactive":n,"bulk":n},"running":n,"workers":n}`
+`GET /health` -> `{"status":"ok","version":"...","redis":"ok","queued":{"interactive":n,"bulk":n,"inspect":n},"running":n,"workers":n}`
 (`running` counts running jobs, `workers` the registered RQ workers); `503` when Redis is unreachable.
 `GET /formats` -> `{"DRAWING_2D":[...],"MODEL_3D":[...],"SCAN_2D":[...]}` (`SCAN_2D`: photos and scans, `vectorize` only).
 

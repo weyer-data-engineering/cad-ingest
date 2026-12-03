@@ -68,6 +68,9 @@ worker:
   replicaCount: 1
   # Conversions in parallel per pod.
   maxConcurrentConversions: 2
+  # Workers per pod for questions about 3D models (operation inspect) alone, added to the conversions, so that a
+  # question is answered while all conversion slots are busy. 0: questions wait like other interactive jobs.
+  inspectWorkers: 1
   # Hard limit per attempt (download, conversion and upload).
   conversionTimeoutSeconds: 600
   # How long a finished job can be read.
