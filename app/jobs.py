@@ -117,7 +117,7 @@ def _process(doc: dict, settings: Settings) -> dict:
         libraries = _libraries(doc.get("library_urls") or [], directory, settings)  # only with vectorize
         result = _convert(doc["operations"], ext, path, directory, doc["file_name"], preview, settings,
                           doc.get("options") or {}, vectorized, libraries, deadline, doc.get("reviewer"))
-        if "extract" in doc["operations"] and FORMATS[ext][0] == MODEL_3D and (doc.get("tables") or doc.get("cache_key")):
+        if "extract" in doc["operations"] and FORMATS[ext][0] == MODEL_3D and (doc.get("want_tables") or doc.get("cache_key")):
             result.update(_model_extras(ext, path, doc, settings, result["warnings"]))
         if "vectorize" in doc["operations"]:
             _upload(doc["result_url"], vectorized, RESULT_CONTENT_TYPE, "result")
@@ -243,10 +243,10 @@ def _model_extras(ext: str, path: str, doc: dict, settings: Settings, warnings: 
 
     try:
         scene = None
-        if doc.get("cache_key") or (doc.get("tables") and FORMATS[ext][1] == "brep"):
+        if doc.get("cache_key") or (doc.get("want_tables") and FORMATS[ext][1] == "brep"):
             scene, _ = cache.get_or_build(settings.model_cache(), doc.get("cache_key"), settings.model_cache_mb,
                                           lambda: build.build(ext, path))
-        if not doc.get("tables"):
+        if not doc.get("want_tables"):
             return {}
         found, more = tables.tables(ext, path, scene)
         warnings += more

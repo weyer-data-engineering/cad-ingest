@@ -366,6 +366,7 @@ def test_inspect_combines_models(api, origin, worker):
     assert job["status"] == "succeeded", job
     overview = job["inspection"]["results"][0]
     assert overview["files"] == ["wall.ifc", "box.stl"] and overview["parts"] == 2
+    assert job["inspection"]["model"]["unit"] == "m"  # of the first file, which the lengths follow
 
 
 def test_extract_with_tables_and_a_cache_key(api, origin, worker, tmp_path):
@@ -376,6 +377,10 @@ def test_extract_with_tables_and_a_cache_key(api, origin, worker, tmp_path):
     assert job["status"] == "succeeded" and {t["name"] for t in job["tables"]} >= {"elements", "properties"}
     assert len(os.listdir(tmp_path)) == 1  # the inspection model is ready for the first question
     assert "tables" not in api.post("/jobs/status", json={"ids": [job_id]}).json()["jobs"][0]
+    # A model without element tables answers without the field: the request's flag is not the result
+    job = wait_for_status(api, submit(api, origin, "box.stl", "mesh", operations=["extract"], preview_url=None,
+                                      tables=True).json()["id"], *TERMINAL)
+    assert job["status"] == "succeeded" and "tables" not in job
 
 
 def test_inspect_validation(api, origin):

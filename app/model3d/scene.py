@@ -113,6 +113,6 @@ class Scene:
             storeys += [s for s in scene.info.get("storeys", []) if s["name"] not in {t["name"] for t in storeys}]
         info = {"files": names, "kinds": [s.info.get("kind") for s in scenes],
                 "storeys": sorted(storeys, key=lambda s: s["elevation"]),
-                "kind": scenes[0].info.get("kind")}
+                "kind": scenes[0].info.get("kind"), "unit": scenes[0].info.get("unit")}
         return cls(parts, np.concatenate(vertices), np.concatenate(faces).astype(np.int32),
                    np.array(offsets, dtype=np.int64), info)

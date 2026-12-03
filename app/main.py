@@ -105,7 +105,7 @@ Selectors = Annotated[list[Selector], Field(min_length=1, max_length=50)]
 
 class Section(BaseModel):
     axis: Literal["x", "y", "z"] = "z"
-    at: float  # metres, model coordinates
+    at: float  # model units and coordinates (mm for B-rep, m for IFC)
     keep: Literal["below", "above"] = "below"  # the side of the plane that stays
 
 
@@ -221,7 +221,7 @@ def submit(body: JobRequest, response: Response) -> dict:
         "operations": sorted(set(body.operations)), "source_url": body.source_url, "preview_url": body.preview_url,
         "result_url": body.result_url, "options": body.options.model_dump() if body.options else None,
         "library_urls": body.library_urls, "callback_url": body.callback_url, "priority": body.priority,
-        "reviewer": body.reviewer.model_dump() if body.reviewer else None, "tables": body.tables,
+        "reviewer": body.reviewer.model_dump() if body.reviewer else None, "want_tables": body.tables,
         "cache_key": body.cache_key,
         "inspect": body.inspect.model_dump(exclude_none=True) if body.inspect else None})
     if not created:
