@@ -17,6 +17,7 @@ JSON. If `API_TOKEN` is set, every `/jobs` call needs `Authorization: Bearer <to
   "source_url": "https://...",
   "operations": ["extract", "preview"],
   "preview_url": "https://...",
+  "plan_url": "https://...",
   "result_url": "https://...",
   "options": {"paper": "A3", "scale": 50, "dpi": 300, "drawing": "auto", "libraries": ["din-10628"]},
   "library_urls": ["https://..."],
@@ -33,6 +34,7 @@ JSON. If `API_TOKEN` is set, every `/jobs` call needs `Authorization: Bearer <to
 | `source_url` | presigned `GET` of the original |
 | `operations` | `extract`, `preview` and/or `vectorize`, at least one. `vectorize` is required for photos and scans and allowed only for them. Or `check_library` alone: the file is a symbol library to read and describe (see [Checking a library](#checking-a-library)). Or `inspect` alone, for 3D models: views and measurements (see [Inspecting a 3D model](#inspecting-a-3d-model)) |
 | `preview_url` | presigned `PUT` target of the preview, required with `preview`. The converter sends `Content-Type` `application/pdf` (2D, photos and scans) or `model/gltf-binary` (3D). A 3D preview is binary glTF with +Y up; in an IFC preview every element is a node named `<name> <GlobalId>` whose mesh has `extras` with `name`, `guid`, `type` (IFC class), `storey`, `material` and `properties` (up to 30 property and quantity values by name, all strings), each left out when empty |
+| `plan_url` | optional, only with `preview`: presigned `PUT` target of the interactive plan of a 2D drawing (`Content-Type` `model/gltf-binary`), made next to the PDF, see [Plan previews](#plan-previews). Ignored for files that are no 2D drawing |
 | `result_url` | presigned `PUT` target of the ZIP of `vectorize` (`Content-Type` `application/zip`), required with `vectorize` |
 | `options` | optional, for `vectorize`: `paper` the drawing is printed on (`A0` ... `A4`, default `A3`), `scale` denominator (e.g. `50` for 1:50; read from the title block if not set), `dpi` of a scan without visible paper edges, `drawing`: `building` (floor plan, section), `pid` (P&ID), `electrical` (circuit diagram), `site` (site plan) or `auto` (default, recognised from the texts by the built-in [profiles](profiles.md)), `libraries`: ids of installed symbol libraries to recognise symbols from (see `GET /libraries`; at most 20, earlier ones win on equal block names; default: `DEFAULT_SYMBOL_LIBRARIES`); each is used on the kind of drawing it is for (`drawing`: P&IDs, floor plans), `pages`: the pages of a PDF or TIFF to convert, counted from 1 (default: all, at most `MAX_SCAN_PAGES`), `on` and `off`: steps of the recognition to switch on or off by name, at most 20 in each (listed below the table; `400` for an unknown name). For `check_library`: `self_test` (default `false`) also tests the library on simulated scans and photos, which takes from half a minute to the whole time limit of the job (see [Checking a library](#checking-a-library)), and `scale` is then the drawing scale for a library of real-size blocks (default `50`) |
 | `library_urls` | optional, only with `vectorize`: presigned `GET`s of symbol libraries the job brings along, a library ZIP or a DXF (at most 10, each up to `MAX_LIBRARY_SIZE_BYTES`). They come before the installed `libraries`; the default libraries are only used when the job names none at all. See [Symbol libraries](symbol-libraries.md) |
@@ -68,7 +70,7 @@ or a file other than a ZIP or DXF for `check_library`; `503` with `Retry-After: 
 {
   "id": "...", "external_id": "...", "status": "queued|running|succeeded|failed|cancelled",
   "attempts": 1, "operations": ["extract", "preview"], "kind": "DRAWING_2D|MODEL_3D|SCAN_2D", "format": "step",
-  "markdown": "...", "preview_content_type": "model/gltf-binary", "result_content_type": "application/zip",
+  "markdown": "...", "preview_content_type": "model/gltf-binary", "plan_content_type": "model/gltf-binary", "result_content_type": "application/zip",
   "library": {"id": "...", "...": "..."},
   "tables": [{"name": "elements", "description": "...", "columns": [{"name": "id", "type": "TEXT"}], "rows": [["..."]]}],
   "inspection": {"model": {"...": "..."}, "results": [{"type": "view", "...": "..."}]},
@@ -78,7 +80,9 @@ or a file other than a ZIP or DXF for `check_library`; `503` with `Retry-After: 
 ```
 
 `markdown` is there when the job succeeded and `extract` was requested (it may be empty); `preview_content_type` when it
-succeeded and `preview` was requested (the preview has been uploaded by then); `result_content_type` likewise for
+succeeded and `preview` was requested (the preview has been uploaded by then); `plan_content_type` when the plan
+preview of a `plan_url` was uploaded too (a drawing the plan preview fails for keeps its PDF, with a warning);
+`result_content_type` likewise for
 `vectorize`; `library` when a `check_library` job succeeded (see [Checking a library](#checking-a-library)); `tables`
 when `extract` with `tables` found element tables; `inspection` when an `inspect` job succeeded; `error` when it
 failed. `kind` is not set for `check_library`, since a library is no drawing. Results are kept
@@ -289,6 +293,25 @@ A PDF page drawn in vectors, such as a CAD export, is read as it is instead of b
 and the markdown lists the layers. `paper` and `dpi` do not apply, and no symbols are placed (`libraries` is empty).
 Its `report.json` has `sheet` `page`, the page size in `sheet_size_mm` and `paper` (`null` where the page is no
 standard size).
+
+## Plan previews
+
+The plan preview lets a viewer show a 2D drawing like a 3D model: objects to pick, lengths to measure, layers to switch
+off. It is binary glTF, drawn by the same renderer as the PDF (texts are filled outlines; blocks, hatches and
+dimensions look as in CAD), of the first layout with content (model space when it has any).
+
+- The plan lies in the ground plane: drawing (x, y) is glTF (x, 0, -y), so a viewer looking down sees it upright.
+  Coordinates are relative to the centre of the drawing (`origin`), in metres when the drawing names its unit
+  (`$INSUNITS`), else in drawing units. A unit that would make the drawing wider than 10 km counts as wrong (many
+  exporters write metres for millimetres): lengths are then in drawing units, with a warning.
+- One node per layer, named like the layer, with up to two primitives: `TRIANGLES` (fills and texts) first, then
+  `LINES`. Colours are vertex colours (`COLOR_0`) for white paper, as in the PDF.
+- Every vertex has the custom attribute `_PART` (float), the number of the object it belongs to. An object is a
+  top-level entity: a block reference is one object with its attributes, a dimension one object with its text.
+- The scene's `extras.plan` describes the drawing: `unit` (`m` or empty), `origin` (the centre in plan units, to add
+  for coordinates of the drawing), `layout`, and `parts`, one entry per object number with `name`, `layer`, `type`
+  (DXF entity type), and where it applies `block`, `attributes` (up to 30, by tag), `text` (up to 200 characters).
+  After 100,000 objects the rest are drawn but grouped as one object per layer (`type` `LAYER`), with a warning.
 
 ## Inspecting a 3D model
 

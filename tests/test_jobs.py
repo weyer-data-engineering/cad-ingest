@@ -36,6 +36,21 @@ def test_succeeds_with_markdown_preview_and_callback(api, origin, worker):
         assert origin.callbacks_of(name) == [(job, 200)]  # the callback carries what GET returns
 
 
+def test_plan_preview_of_a_drawing(api, origin, worker):
+    """A 2D drawing uploads its interactive plan preview too; plan_url is ignored for other kinds."""
+    worker()
+    job = wait_for_status(api, submit(api, origin, "drawing.dxf", plan_url=origin.url("/preview/drawing.dxf.plan"))
+                          .json()["id"], *TERMINAL)
+    assert job["status"] == "succeeded" and job["plan_content_type"] == "model/gltf-binary"
+    data, content_type = origin.previews["drawing.dxf.plan"]
+    assert data.startswith(b"glTF") and content_type == "model/gltf-binary"
+    job = wait_for_status(api, submit(api, origin, "box.stl", plan_url=origin.url("/preview/box.stl.plan"))
+                          .json()["id"], *TERMINAL)
+    assert job["status"] == "succeeded" and "plan_content_type" not in job and "box.stl.plan" not in origin.previews
+    assert submit(api, origin, "drawing.dxf", "plan-alone", operations=["extract"], preview_url=None,
+                  plan_url=origin.url("/preview/x")).status_code == 400
+
+
 def test_only_requested_operations_run(api, origin, worker):
     worker()
     job_id = submit(api, origin, "box.stl", operations=["extract"], preview_url=None).json()["id"]

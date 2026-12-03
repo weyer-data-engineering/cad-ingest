@@ -45,7 +45,9 @@ def extract(ext: str, path: str, workdir: str, name: str) -> tuple[str, list[str
     return "\n".join(lines) + "\n", warnings
 
 
-def preview(ext: str, path: str, out: str) -> list[str]:
+def preview(ext: str, path: str, out: str, plan: str | None = None) -> list[str]:
+    """The PDF preview, one page per layout with content; with `plan`, also the interactive plan preview (GLB) of
+    the model space, or of the first layout when the model space is empty."""
     warnings: list[str] = []
     if ext in HPGL_EXTS:
         with open(path, "rb") as f:
@@ -77,7 +79,24 @@ def preview(ext: str, path: str, out: str) -> list[str]:
                 warnings.append(f"Layout '{layout.name}' could not be rendered: {type(e).__name__}: {e}")
     if pages == 0:
         raise ConversionError("The drawing contains no renderable geometry")
+    if plan:
+        warnings += _plan(doc, layouts, plan)
     return warnings
+
+
+def _plan(doc, layouts, out: str) -> list[str]:
+    """The plan preview is an extra: when it fails, the PDF is still the preview, so only a warning is reported."""
+    from .plan import write_plan
+
+    layout = next((l for l in layouts if _has_content(l)), None)
+    try:
+        return write_plan(doc, layout, out) if layout is not None else []
+    except MemoryError:
+        raise
+    except Exception as e:  # ezdxf raises arbitrary exception types for odd entities
+        if os.path.exists(out):
+            os.remove(out)
+        return [f"The interactive plan preview could not be made: {type(e).__name__}: {str(e)[:200]}"]
 
 
 def _load_dxf(ext: str, path: str, workdir: str, warnings: list[str]) -> ezdxf.document.Drawing:

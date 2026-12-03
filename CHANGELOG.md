@@ -7,6 +7,10 @@ and versions follow [Semantic Versioning](https://semver.org/): the job API stay
 
 ### Added
 
+- Plan previews of 2D drawings: with the new `plan_url` of a `preview` job, a DXF, DWG or HPGL drawing is also
+  uploaded as binary glTF next to the PDF, one node per layer, every vertex tagged with its object and the objects
+  described in the scene extras (layer, block, attributes, text). The status reports `plan_content_type`. A viewer can
+  then pick, measure and switch layers like in a 3D model. See [Plan previews](docs/api.md#plan-previews).
 - IFC previews carry what a viewer shows for a picked element: the glTF mesh of every element has `extras` with its
   name, GlobalId, IFC class, storey, material and up to 30 property and quantity values. Previews of large models grow
   by about 1 KB per element. Simplified previews keep them.
