@@ -13,7 +13,7 @@ and versions follow [Semantic Versioning](https://semver.org/): the job API stay
   the job's new `cache_key` (`MODEL_CACHE_DIR`, `MODEL_CACHE_MB`), so later jobs answer without reading the file
   again. Views are PNG images rendered with OpenGL on the CPU (Mesa llvmpipe, new in the image): any direction,
   highlighted and numbered parts with the rest drawn faintly, hidden or isolated parts, sections and floor plans of a
-  storey. Questions have a queue of their own (`cad-inspect`) and `INSPECT_WORKERS` workers that take only them
+  storey (highlighted parts show also above the cut, such as ducts below the ceiling). Questions have a queue of their own (`cad-inspect`) and `INSPECT_WORKERS` workers that take only them
   (default 1, chart `worker.inspectWorkers`), so an answer never waits for a long conversion; `GET /health` counts
   them under `queued.inspect`. A restarted worker keeps the models it has kept. Measurements: overview, parts (sizes, areas, volumes), distance, clashes and clearances, holes (B-rep),
   wall thickness, sections and mass. Parts are chosen with selectors (`type:IfcDoor & storey:Level 2`). Up to three

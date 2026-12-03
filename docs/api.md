@@ -358,7 +358,7 @@ the image) and the axes.
 | `show_only` | selectors: draw only these parts (plus the highlighted ones) |
 | `hide` | selectors: leave these parts out |
 | `section` | `{"axis": "x"|"y"|"z", "at": <position>, "keep": "below"|"above"}`: cut the model open at a plane; cut faces are dark |
-| `storey` | with `plan`: the storey whose floor plan is drawn, cut `cut_height` above its elevation (default 1.2 m) and down to 0.3 m below it, with the names of its rooms |
+| `storey` | with `plan`: the storey whose floor plan is drawn, cut `cut_height` above its elevation (default 1.2 m) and down to 0.3 m below it, with the names of its rooms (a name that would overlap a larger room's is left out). Highlighted parts are drawn also above the cut, such as ducts below the ceiling |
 | `focus` | default `true`: with a highlight, frame the highlighted parts and their surroundings instead of the whole model |
 | `labels` | default: number up to 15 highlighted parts; `true` numbers up to 40, `false` none |
 | `width`, `height` | pixels, 200 to 2000 (default 1400 x 1000) |

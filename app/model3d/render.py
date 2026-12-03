@@ -79,11 +79,14 @@ def render(scene: Scene, view: View) -> Rendered:
     solid = sorted(set(primary) | set(secondary)) if (primary or secondary) else visible
     frame = sorted(set(primary) | set(secondary)) if (primary or secondary) and view.focus else visible
     margin = FOCUS_MARGIN if frame is not visible else MARGIN
-    camera = _camera(scene, frame, direction, width, height, clips, margin)
+    marked = bool(primary or secondary)
+    # A floor plan cuts at 1.2 m, but what is highlighted shows also above that (ducts, beams), as in a drawing
+    solid_clips = clips[1:] if marked and view.direction == "plan" else clips
+    camera = _camera(scene, frame, direction, width, height, solid_clips if frame is not visible else clips, margin)
     colors = _colors(scene, primary, secondary, plan=view.direction == "plan" or bool(view.section))
     gl = _Renderer(width * SUPERSAMPLE, height * SUPERSAMPLE)
     try:
-        base, ids, _ = gl.draw(scene, solid, colors, camera, clips, cut)
+        base, ids, _ = gl.draw(scene, solid, colors, camera, solid_clips, cut, cut_tint=marked)
         image = base.copy()
         if ghost:
             ghost_rgb, ghost_ids, _ = gl.draw(scene, ghost, colors, camera, clips, cut)
@@ -296,6 +299,7 @@ uniform vec3 toward_eye;
 uniform vec3 light1;
 uniform vec3 light2;
 uniform vec3 cut_color;
+uniform int cut_tint;
 in vec3 v_world;
 in vec3 v_normal;
 in vec3 v_color;
@@ -308,7 +312,7 @@ void main() {
     if (dot(p, clip1) > 0.0 || dot(p, clip2) > 0.0) discard;
     out_id = v_id;
     if (cut == 1 && !gl_FrontFacing) {
-        out_color = vec4(cut_color, 1.0);
+        out_color = cut_tint == 1 ? vec4(v_color * 0.72, 1.0) : vec4(cut_color, 1.0);
         out_normal = vec4(toward_eye * 0.5 + 0.5, 1.0);
         return;
     }
@@ -339,8 +343,9 @@ class _Renderer:
         self.ctx.release()
 
     def draw(self, scene: Scene, parts: list[int], colors: np.ndarray, camera: Camera, clips: list[np.ndarray],
-             cut: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Colour (h, w, 3), part index + 1 per pixel (0: background) and normals of the given parts."""
+             cut: bool, cut_tint: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Colour (h, w, 3), part index + 1 per pixel (0: background) and normals of the given parts. With cut_tint,
+        cut faces keep a darker shade of the part's colour instead of the common colour of cuts."""
         import moderngl
 
         origin = _origin(scene)
@@ -372,6 +377,7 @@ class _Renderer:
         program["light1"].value = tuple(light1 / np.linalg.norm(light1))
         program["light2"].value = tuple(light2 / np.linalg.norm(light2))
         program["cut_color"].value = CUT
+        program["cut_tint"].value = 1 if cut_tint else 0
         self.fbo.use()
         self.ctx.viewport = (0, 0, *self.size)
         self.fbo.clear(1.0, 1.0, 1.0, 1.0, depth=1.0)
@@ -463,16 +469,25 @@ def _marker(draw: ImageDraw.ImageDraw, point: np.ndarray, text: str, font) -> No
 
 
 def _space_names(draw: ImageDraw.ImageDraw, scene: Scene, view: View, camera: Camera, clips) -> None:
-    """Room names in a floor plan, at the middle of each room of the storey."""
+    """Room names in a floor plan, at the middle of each room of the storey. Large rooms come first, and a name that
+    would overlap one already written is left out, so that small rooms in a large plan do not blur into each other."""
     storey = _storey(scene.info.get("storeys") or [], view.storey)["name"]
     font = _font(12)
     origin = _origin(scene)
+    rooms = []
     for i, p in enumerate(scene.parts):
         if p.type != "IfcSpace" or p.storey != storey or not p.name:
             continue
         lo, hi = scene.bounds([i])
-        x, y = camera.to_pixels(((lo + hi) / 2 - origin)[None])[0]
-        draw.text((x, y), p.name, fill=(70, 70, 75), font=font, anchor="mm", stroke_width=3,
+        rooms.append(((hi[0] - lo[0]) * (hi[1] - lo[1]), p.name, (lo + hi) / 2))
+    taken: list[tuple[float, float, float, float]] = []
+    for _, name, middle in sorted(rooms, key=lambda room: -room[0]):
+        x, y = camera.to_pixels((middle - origin)[None])[0]
+        box = draw.textbbox((x, y), name, font=font, anchor="mm", stroke_width=3)
+        if any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3] for b in taken):
+            continue
+        taken.append(box)
+        draw.text((x, y), name, fill=(70, 70, 75), font=font, anchor="mm", stroke_width=3,
                   stroke_fill=(255, 255, 255))
 
 

@@ -124,6 +124,19 @@ def test_views(step, wall):
     assert "Unknown storey" in unknown["error"]
 
 
+def test_plan_shows_highlighted_parts_above_the_cut(wall):
+    """Ducts and beams run above the 1.2 m cut of a floor plan; when asked about, they are drawn all the same."""
+    storey = wall.parts[0].storey
+    below = {"type": "view", "direction": "plan", "storey": storey, "cut_height": -0.25}
+    plain, marked = inspect.answer(wall, [below, {**below, "highlight": ["IfcWall"]}])["results"]
+
+    def orange(result) -> int:
+        pixels = np.asarray(_png(result).convert("RGB")).reshape(-1, 3).astype(int)
+        return int(((pixels[:, 0] > 150) & (pixels[:, 1] < 120) & (pixels[:, 2] < 60)).sum())
+
+    assert "Nothing is left" in plain["error"] and orange(marked) > 1000
+
+
 def test_view_notes_selectors_that_choose_nothing(step):
     result = render.render(step, render.View(highlight=["P1", "Pump"]))
     assert result.notes == ["highlight: nothing matches 'Pump'"]
