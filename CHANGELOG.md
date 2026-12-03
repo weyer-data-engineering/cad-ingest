@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/): the job API stay
 
 ## [Unreleased]
 
+### Added
+
+- IFC previews carry what a viewer shows for a picked element: the glTF mesh of every element has `extras` with its
+  name, GlobalId, IFC class, storey, material and up to 30 property and quantity values. Previews of large models grow
+  by about 1 KB per element. Simplified previews keep them.
+
 ## [1.4.0] - 2026-12-03
 
 This section also holds the changes of 1.2.0 and 1.3.0, which were tagged without a section of their own.

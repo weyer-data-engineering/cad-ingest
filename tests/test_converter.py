@@ -81,6 +81,21 @@ def test_preview_is_y_up(files, tmp_path):
         assert extents[1] == pytest.approx(height)
 
 
+def test_ifc_preview_carries_element_details(files, tmp_path):
+    """The viewer shows type, storey, material and properties of a picked element from the glTF mesh extras."""
+    import json
+    import struct
+
+    glb = convert(files["ifc"], tmp_path, ["preview"])[1]
+    length = struct.unpack_from("<I", glb, 12)[0]
+    (mesh,) = json.loads(glb[20:20 + length])["meshes"]
+    extras = mesh["extras"]
+    assert (extras["type"], extras["name"], extras["material"]) == ("IfcWall", "Wall North", "Concrete")
+    assert extras["storey"] and len(extras["guid"]) == 22
+    assert extras["properties"]["FireRating"] == "REI60"
+    assert all(isinstance(v, str) for v in extras["properties"].values())
+
+
 def test_pdf_has_one_page_per_non_empty_layout(files, tmp_path):
     """The fixture has model space and 'A3 Sheet' with content, plus an empty 'Layout1'."""
     assert pages(convert(files["dxf"], tmp_path, ["preview"])[1]) == 2

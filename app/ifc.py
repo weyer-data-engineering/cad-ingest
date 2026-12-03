@@ -14,6 +14,8 @@ from .mesh import write_glb
 
 MAX_LINES = 300
 MAX_PSET_ELEMENTS = 20_000  # property sets are read per element, which is slow on huge models
+MAX_PART_PROPERTIES = 30  # per element in the preview, so the GLB stays small
+MAX_VALUE_LENGTH = 200
 
 
 def extract(ext: str, path: str, workdir: str, name: str) -> tuple[str, list[str]]:
@@ -62,18 +64,49 @@ def preview(ext: str, path: str, out: str) -> list[str]:
     settings.set("use-world-coords", True)  # element placement baked in; coordinates in metres
     iterator = ifcopenshell.geom.iterator(settings, model, min(4, os.cpu_count() or 1))
     scene = trimesh.Scene()
+    containers: dict[int, str] = {}
     if iterator.initialize():
         while True:
             shape = iterator.get()
             geometry = shape.geometry
             if len(geometry.faces):
-                scene.add_geometry(_mesh(geometry), node_name=f"{shape.name or shape.type} {shape.guid}",
+                mesh = _mesh(geometry)
+                mesh.metadata = _extras(model.by_id(shape.id), shape.guid, containers, len(scene.geometry))
+                scene.add_geometry(mesh, node_name=f"{shape.name or shape.type} {shape.guid}",
                                    geom_name=f"{shape.type} {shape.id}")
             if not iterator.next():
                 break
     if not scene.geometry:
         raise ConversionError("The IFC file contains no geometry")
     return write_glb(scene, out, z_up=True)
+
+
+def _extras(element, guid: str, containers: dict, index: int) -> dict:
+    """What the viewer shows for a selected element: written as glTF mesh extras, so they travel with the preview."""
+    from .model3d.build import _ifc_name, _material, _storey
+
+    extras = {"name": _ifc_name(element), "guid": guid, "type": element.is_a(),
+              "storey": _storey(element, element_util, containers), "material": _material(element, element_util)}
+    if index < MAX_PSET_ELEMENTS:
+        extras["properties"] = _properties(element)
+    return {key: value for key, value in extras.items() if value}
+
+
+def _properties(element) -> dict[str, str]:
+    """Property and quantity values by name (the first set wins on equal names), including those of the type."""
+    out: dict[str, str] = {}
+    for values in element_util.get_psets(element).values():
+        for name, value in values.items():
+            if len(out) >= MAX_PART_PROPERTIES:
+                return out
+            if name == "id" or name in out or isinstance(value, dict) or value in (None, ""):
+                continue
+            if isinstance(value, float):
+                value = f"{value:.6g}"
+            elif isinstance(value, (list, tuple)):
+                value = ", ".join(str(v) for v in value)
+            out[name] = str(value)[:MAX_VALUE_LENGTH]
+    return out
 
 
 def _open(path: str) -> ifcopenshell.file:
