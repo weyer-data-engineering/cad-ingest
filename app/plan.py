@@ -27,15 +27,18 @@ FLATTENING = 1e-4  # share of the drawing's size: curves are flattened finer tha
 MAX_PLAUSIBLE_SIZE_M = 10_000
 
 GLTF_FLOAT, GLTF_UNSIGNED_BYTE, GLTF_UNSIGNED_INT = 5126, 5121, 5125
+OPAQUE = 255
 MODE_LINES, MODE_TRIANGLES = 1, 4
 
 
 class _Layer:
     def __init__(self):
-        self.lines: list[np.ndarray] = []  # (n, 2) points, two per segment
+        self.lines: list[np.ndarray] = []  # (n, 2) points of one path or of separate segments
+        self.line_segments: list[np.ndarray] = []  # two point numbers per segment, within its path
         self.line_parts: list[np.ndarray] = []
         self.line_colors: list[tuple] = []  # (colour, count)
-        self.fills: list[np.ndarray] = []  # (n, 2) points, three per triangle
+        self.fills: list[np.ndarray] = []  # (n, 2) corners of the triangles of one polygon
+        self.fill_triangles: list[np.ndarray] = []  # three corner numbers per triangle, within its polygon
         self.fill_parts: list[np.ndarray] = []
         self.fill_colors: list[tuple] = []
 
@@ -70,7 +73,7 @@ class _Collector(Backend):
         if len(path):
             points = np.array([[v.x, v.y] for v in path.flattening(distance=self.config.max_flattening_distance)])
             if len(points) > 1:
-                self._add_lines(np.repeat(points, 2, axis=0)[1:-1], properties)
+                self._add_lines(points, properties, np.repeat(np.arange(len(points), dtype=np.uint32), 2)[1:-1])
 
     def draw_filled_paths(self, paths, properties):
         for polygon in make_polygon_structure(single_paths(paths)):  # a glyph is one path with its holes
@@ -102,20 +105,25 @@ class _Collector(Backend):
         if len(exterior) >= 3:
             self._add_fill(mapbox_earcut_2d(exterior, [h for h in holes if len(h) >= 3]), properties)
 
-    def _add_lines(self, points: np.ndarray, properties):
+    def _add_lines(self, points: np.ndarray, properties, segments: np.ndarray | None = None):
+        """Points two by two, or the `segments` between them: a path shares each point between two segments."""
         part, layer = self._target(properties)
         layer.lines.append(points)
+        layer.line_segments.append(np.arange(len(points), dtype=np.uint32) if segments is None else segments)
         layer.line_parts.append(np.full(len(points), part, dtype=np.float32))
         layer.line_colors.append((properties.color, len(points)))
 
     def _add_fill(self, triangles, properties):
+        """Triangles of a polygon share their corners: an index keeps a text's glyphs at a third of the size."""
         if not triangles:
             return
         part, layer = self._target(properties)
-        points = np.array([[v.x, v.y] for triangle in triangles for v in triangle])
-        layer.fills.append(points)
-        layer.fill_parts.append(np.full(len(points), part, dtype=np.float32))
-        layer.fill_colors.append((properties.color, len(points)))
+        numbers: dict[tuple[float, float], int] = {}
+        corners = [numbers.setdefault((v.x, v.y), len(numbers)) for triangle in triangles for v in triangle]
+        layer.fills.append(np.array(list(numbers), dtype=np.float64))
+        layer.fill_triangles.append(np.array(corners, dtype=np.uint32))
+        layer.fill_parts.append(np.full(len(numbers), part, dtype=np.float32))
+        layer.fill_colors.append((properties.color, len(numbers)))
 
 
 def write_plan(doc, layout, out: str) -> list[str]:
@@ -210,11 +218,14 @@ def _flattening(layout) -> float:
 
 def _rgb(color: str) -> tuple[int, int, int]:
     value = color.lstrip("#")
-    return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
+    rgb = int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
+    # White would vanish on the white paper; CAD draws it black there (ezdxf leaves it white on undefined layers)
+    return (0, 0, 0) if rgb == (255, 255, 255) else rgb
 
 
 def _colors(spans: list[tuple]) -> np.ndarray:
-    return np.concatenate([np.tile(np.array(_rgb(color), dtype=np.uint8), (count, 1)) for color, count in spans])
+    """RGBA: vertex attributes are aligned to 4 bytes in glTF."""
+    return np.concatenate([np.tile(np.array((*_rgb(color), OPAQUE), dtype=np.uint8), (count, 1)) for color, count in spans])
 
 
 def _write_glb(layers: dict[str, _Layer], origin, scale: float, extras: dict, out: str) -> None:
@@ -236,22 +247,29 @@ def _write_glb(layers: dict[str, _Layer], origin, scale: float, extras: dict, ou
         accessors.append(accessor)
         return len(accessors) - 1
 
-    def primitive(points: list[np.ndarray], part_ids: list[np.ndarray], colors: list[tuple], mode: int) -> dict:
+    def primitive(points: list[np.ndarray], part_ids: list[np.ndarray], colors: list[tuple], mode: int,
+                  elements: list[np.ndarray]) -> dict:
         flat = (np.concatenate(points) - origin) * scale
         positions = np.zeros((len(flat), 3), dtype=np.float32)
         positions[:, 0], positions[:, 2] = flat[:, 0], -flat[:, 1]
-        return {"mode": mode, "attributes": {
+        result = {"mode": mode, "attributes": {
             "POSITION": add(positions, GLTF_FLOAT, "VEC3", bounds=True),
-            "COLOR_0": add(_colors(colors), GLTF_UNSIGNED_BYTE, "VEC3", normalized=True),
+            "COLOR_0": add(_colors(colors), GLTF_UNSIGNED_BYTE, "VEC4", normalized=True),
             "_PART": add(np.concatenate(part_ids).astype(np.float32), GLTF_FLOAT, "SCALAR"),
         }}
+        offsets = np.cumsum([0] + [len(p) for p in points[:-1]])
+        result["indices"] = add(np.concatenate([e + o for e, o in zip(elements, offsets)]).astype(np.uint32),
+                                GLTF_UNSIGNED_INT, "SCALAR")
+        return result
 
     for name, layer in layers.items():
         primitives = []
         if layer.fills:  # first, so lines are drawn over fills
-            primitives.append(primitive(layer.fills, layer.fill_parts, layer.fill_colors, MODE_TRIANGLES))
+            primitives.append(primitive(layer.fills, layer.fill_parts, layer.fill_colors, MODE_TRIANGLES,
+                                        layer.fill_triangles))
         if layer.lines:
-            primitives.append(primitive(layer.lines, layer.line_parts, layer.line_colors, MODE_LINES))
+            primitives.append(primitive(layer.lines, layer.line_parts, layer.line_colors, MODE_LINES,
+                                        layer.line_segments))
         meshes.append({"name": name, "primitives": primitives})
         nodes.append({"name": name, "mesh": len(meshes) - 1, "extras": {"layer": name}})
 
