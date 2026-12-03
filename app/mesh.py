@@ -54,7 +54,9 @@ def write_glb(scene: trimesh.Scene, out: str, z_up: bool) -> list[str]:
         try:
             for name, geometry in scene.geometry.items():
                 if isinstance(geometry, trimesh.Trimesh) and len(geometry.faces) > 1000:
-                    scene.geometry[name] = geometry.simplify_quadric_decimation(face_count=int(len(geometry.faces) * keep))
+                    simplified = geometry.simplify_quadric_decimation(face_count=int(len(geometry.faces) * keep))
+                    simplified.metadata = geometry.metadata  # the extras the viewer shows per part
+                    scene.geometry[name] = simplified
             data = scene.export(file_type="glb")
             warnings.append("The preview was simplified to keep it small")
         except Exception as e:
