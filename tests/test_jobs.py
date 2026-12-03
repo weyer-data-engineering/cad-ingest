@@ -322,6 +322,18 @@ def test_worker_limits_its_horses():
     assert out == [str(1234 * 2**20), "1000"]
 
 
+def test_restart_keeps_the_model_cache(tmp_path, monkeypatch):
+    from app.worker import clean_temp
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    job, cache = tmp_path / "cad-1234", tmp_path / "cad-ingest-models"
+    for folder in (job, cache):
+        folder.mkdir()
+    (cache / "model.npz").write_bytes(b"x")
+    (cache / "tmp1.part").write_bytes(b"x")
+    clean_temp(Settings())
+    assert not job.exists() and [p.name for p in cache.iterdir()] == ["model.npz"]
+
+
 def test_memory_limit_default_from_cgroup(tmp_path, monkeypatch):
     limit = tmp_path / "memory.max"
     monkeypatch.setattr(config, "CGROUP_MEMORY_FILES", (str(limit), str(tmp_path / "missing")))

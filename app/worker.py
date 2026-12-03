@@ -132,13 +132,24 @@ def load_libraries(settings: Settings) -> None:
                              "default": [lib.id for lib in defaults]})
 
 
+def clean_temp(settings: Settings) -> None:
+    """Removes what horses that were killed left behind: job dirs and half-written models. The kept models stay, so
+    that a restart does not make the next question about a model read the file again."""
+    cache = os.path.abspath(settings.model_cache())
+    for stale in glob.glob(os.path.join(tempfile.gettempdir(), "cad-*")):
+        if os.path.abspath(stale) != cache:
+            shutil.rmtree(stale, ignore_errors=True)
+    for part in glob.glob(os.path.join(cache, "*.part")):
+        with suppress(OSError):
+            os.remove(part)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if sys.argv[1:] == ["check"]:
         sys.exit(0 if registered() else 1)
     settings = Settings.from_env()
-    for stale in glob.glob(os.path.join(tempfile.gettempdir(), "cad-*")):  # left by horses that were killed
-        shutil.rmtree(stale, ignore_errors=True)
+    clean_temp(settings)
     load_libraries(settings)
     # A connection of its own: RQ raises the socket timeout of the one it gets, for its blocking reads.
     CadWorkerPool([store.CALLBACKS, store.INSPECT, store.INTERACTIVE, store.BULK],

@@ -15,7 +15,7 @@ and versions follow [Semantic Versioning](https://semver.org/): the job API stay
   highlighted and numbered parts with the rest drawn faintly, hidden or isolated parts, sections and floor plans of a
   storey. Questions have a queue of their own (`cad-inspect`) and `INSPECT_WORKERS` workers that take only them
   (default 1, chart `worker.inspectWorkers`), so an answer never waits for a long conversion; `GET /health` counts
-  them under `queued.inspect`. Measurements: overview, parts (sizes, areas, volumes), distance, clashes and clearances, holes (B-rep),
+  them under `queued.inspect`. A restarted worker keeps the models it has kept. Measurements: overview, parts (sizes, areas, volumes), distance, clashes and clearances, holes (B-rep),
   wall thickness, sections and mass. Parts are chosen with selectors (`type:IfcDoor & storey:Level 2`). Up to three
   further model files can be inspected together with the job's file (`inspect.models`), for clashes between trades.
   A request that cannot be answered gets an error of its own (`docs/api.md#inspecting-a-3d-model`).
