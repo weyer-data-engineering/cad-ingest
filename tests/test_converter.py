@@ -96,6 +96,72 @@ def test_ifc_preview_carries_element_details(files, tmp_path):
     assert all(isinstance(v, str) for v in extras["properties"].values())
 
 
+def glb_json(data: bytes) -> dict:
+    import json
+    import struct
+
+    return json.loads(data[20:20 + struct.unpack_from("<I", data, 12)[0]])
+
+
+def test_plan_preview_of_a_drawing(files, tmp_path):
+    """The plan is in metres, one node per layer, every vertex tagged with its object, objects described in the
+    scene extras: the title block with its attributes, texts with their content."""
+    import numpy as np
+
+    from app import drawing
+
+    plan = tmp_path / "plan.glb"
+    assert drawing.preview("dxf", str(files["dxf"]), str(tmp_path / "p.pdf"), str(plan)) == []
+    data = plan.read_bytes()
+    document = glb_json(data)
+    extras = document["scenes"][0]["extras"]["plan"]
+    assert extras["unit"] == "m" and extras["layout"] == "Model"
+    parts = extras["parts"]
+    block = next(p for p in parts if p["type"] == "INSERT")
+    assert block["block"] == "TITLEBLOCK" and block["attributes"]["DRAWING_NO"] == "DWG-4711"
+    assert any(p.get("text", "").startswith("Bracket") for p in parts)
+    assert {n["name"] for n in document["nodes"]} == {"0"}
+    primitive = document["meshes"][0]["primitives"][-1]
+    assert primitive["mode"] == 1 and set(primitive["attributes"]) == {"POSITION", "COLOR_0", "_PART"}
+    position = document["accessors"][primitive["attributes"]["POSITION"]]
+    assert max(b - a for a, b in zip(position["min"], position["max"])) < 0.5  # mm became metres, centred
+    binary = data[20 + struct_len(data) + 8:]
+    part = document["accessors"][primitive["attributes"]["_PART"]]
+    view = document["bufferViews"][part["bufferView"]]
+    ids = np.frombuffer(binary[view["byteOffset"]:view["byteOffset"] + view["byteLength"]], dtype=np.float32)
+    assert ids.min() >= 0 and ids.max() < len(parts) and len(set(ids.tolist())) > 1
+
+
+def test_plan_preview_distrusts_an_implausible_unit(tmp_path):
+    """Exporters often write metres for drawings in millimetres: a 36 km building is shown in drawing units."""
+    import ezdxf
+
+    from app import plan
+
+    doc = ezdxf.new()
+    doc.header["$INSUNITS"] = 6
+    doc.modelspace().add_lwpolyline([(0, 0), (36000, 0), (36000, 20000), (0, 20000)], close=True)
+    out = tmp_path / "plan.glb"
+    warnings = plan.write_plan(doc, doc.modelspace(), str(out))
+    assert glb_json(out.read_bytes())["scenes"][0]["extras"]["plan"]["unit"] == ""
+    assert warnings and "36 km" in warnings[0]
+
+
+def struct_len(data: bytes) -> int:
+    import struct
+
+    return struct.unpack_from("<I", data, 12)[0]
+
+
+def test_plan_preview_failure_keeps_the_pdf(files, tmp_path, monkeypatch):
+    from app import drawing, plan
+
+    monkeypatch.setattr(plan, "write_plan", lambda *args: 1 / 0)
+    warnings = drawing.preview("dxf", str(files["dxf"]), str(tmp_path / "p.pdf"), str(tmp_path / "plan.glb"))
+    assert (tmp_path / "p.pdf").exists() and not (tmp_path / "plan.glb").exists()
+    assert warnings and "plan preview could not be made" in warnings[0]
+
+
 def test_pdf_has_one_page_per_non_empty_layout(files, tmp_path):
     """The fixture has model space and 'A3 Sheet' with content, plus an empty 'Layout1'."""
     assert pages(convert(files["dxf"], tmp_path, ["preview"])[1]) == 2

@@ -18,7 +18,7 @@ from rq.job import Job
 
 from . import store
 from .config import RETRY_AFTER_SECONDS, VERSION, Settings
-from .formats import FORMATS, LIBRARY_FILES, MODEL_3D, SCAN_2D, formats_by_kind
+from .formats import DRAWING_2D, FORMATS, LIBRARY_FILES, MODEL_3D, SCAN_2D, formats_by_kind
 from .plan2cad.features import Features
 
 logging.basicConfig(level=logging.INFO)
@@ -169,6 +169,8 @@ class JobRequest(BaseModel):
     operations: list[Literal["extract", "preview", "vectorize", "check_library", "inspect"]] = Field(min_length=1)
     preview_url: str | None = Field(default=None, pattern=r"^https?://")
     result_url: str | None = Field(default=None, pattern=r"^https?://")
+    # preview of a 2D drawing: also the interactive plan preview (GLB), uploaded here; ignored for other files
+    plan_url: str | None = Field(default=None, pattern=r"^https?://")
     options: VectorizeOptions | None = None
     # Presigned GETs of symbol libraries (a library ZIP or a DXF) that the job brings along; they take precedence over
     # the installed ones
@@ -195,6 +197,8 @@ class JobRequest(BaseModel):
             raise ValueError("tables are for the operation 'extract'")
         if "preview" in self.operations and not self.preview_url:
             raise ValueError("preview_url is required for the operation 'preview'")
+        if self.plan_url and "preview" not in self.operations:
+            raise ValueError("plan_url is for the operation 'preview'")
         if "vectorize" in self.operations and not self.result_url:
             raise ValueError("result_url is required for the operation 'vectorize'")
         if self.library_urls and "vectorize" not in self.operations:
@@ -219,7 +223,8 @@ def submit(body: JobRequest, response: Response) -> dict:
     doc, created = store.create({
         "external_id": body.external_id, "file_name": name, "kind": kind, "format": ext,
         "operations": sorted(set(body.operations)), "source_url": body.source_url, "preview_url": body.preview_url,
-        "result_url": body.result_url, "options": body.options.model_dump() if body.options else None,
+        "plan_url": body.plan_url if kind == DRAWING_2D else None, "result_url": body.result_url,
+        "options": body.options.model_dump() if body.options else None,
         "library_urls": body.library_urls, "callback_url": body.callback_url, "priority": body.priority,
         "reviewer": body.reviewer.model_dump() if body.reviewer else None, "want_tables": body.tables,
         "cache_key": body.cache_key,

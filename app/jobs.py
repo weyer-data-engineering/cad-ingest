@@ -21,7 +21,7 @@ from rq.timeouts import JobTimeoutException
 from . import store
 from .config import Settings
 from .errors import ConversionError, JobError
-from .formats import FORMATS, LIBRARY_FILES, MODEL_3D, PREVIEW, RESULT_CONTENT_TYPE
+from .formats import FORMATS, LIBRARY_FILES, MODEL_3D, PLAN_CONTENT_TYPE, PREVIEW, RESULT_CONTENT_TYPE
 from .plan2cad import library
 
 log = logging.getLogger(__name__)
@@ -115,8 +115,9 @@ def _process(doc: dict, settings: Settings) -> dict:
         preview = os.path.join(directory, "preview." + suffix)
         vectorized = os.path.join(directory, "result.zip")
         libraries = _libraries(doc.get("library_urls") or [], directory, settings)  # only with vectorize
+        plan = os.path.join(directory, "plan.glb") if doc.get("plan_url") else None
         result = _convert(doc["operations"], ext, path, directory, doc["file_name"], preview, settings,
-                          doc.get("options") or {}, vectorized, libraries, deadline, doc.get("reviewer"))
+                          doc.get("options") or {}, vectorized, libraries, deadline, doc.get("reviewer"), plan)
         if "extract" in doc["operations"] and FORMATS[ext][0] == MODEL_3D and (doc.get("want_tables") or doc.get("cache_key")):
             result.update(_model_extras(ext, path, doc, settings, result["warnings"]))
         if "vectorize" in doc["operations"]:
@@ -125,6 +126,9 @@ def _process(doc: dict, settings: Settings) -> dict:
         if "preview" in doc["operations"]:
             _upload(doc["preview_url"], preview, content_type, "preview")
             result["preview_content_type"] = content_type
+            if plan and os.path.exists(plan):
+                _upload(doc["plan_url"], plan, PLAN_CONTENT_TYPE, "plan preview")
+                result["plan_content_type"] = PLAN_CONTENT_TYPE
         return result
     finally:
         shutil.rmtree(directory, ignore_errors=True)
@@ -205,7 +209,8 @@ def _check_library(path: str, name: str, options: dict, deadline: float) -> dict
 
 def _convert(operations: list[str], ext: str, path: str, directory: str, name: str, preview: str,
              settings: Settings, options: dict | None = None, vectorized: str | None = None,
-             libraries: list | tuple = (), deadline: float | None = None, reviewer: dict | None = None) -> dict:
+             libraries: list | tuple = (), deadline: float | None = None, reviewer: dict | None = None,
+             plan: str | None = None) -> dict:
     result: dict = {"warnings": []}
     try:
         handler = importlib.import_module(f".{FORMATS[ext][1]}", __package__)
@@ -223,7 +228,7 @@ def _convert(operations: list[str], ext: str, path: str, directory: str, name: s
             result.update(markdown=markdown)
         result["warnings"] += warnings
         if "preview" in operations and "vectorize" not in operations:
-            result["warnings"] += handler.preview(ext, path, preview)
+            result["warnings"] += handler.preview(ext, path, preview, plan) if plan else handler.preview(ext, path, preview)
     except (JobTimeoutException, JobError):
         raise
     except ConversionError as e:
