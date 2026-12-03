@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/): the job API stay
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-03
+
+This section also holds the changes of 1.2.0 and 1.3.0, which were tagged without a section of their own.
+
 ### Added
 
 - Job operation `inspect`: views and measurements of a 3D model, so that a client (such as an AI assistant) can look
