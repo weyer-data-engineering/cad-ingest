@@ -304,8 +304,8 @@ dimensions look as in CAD), of the first layout with content (model space when i
   Coordinates are relative to the centre of the drawing (`origin`), in metres when the drawing names its unit
   (`$INSUNITS`), else in drawing units. A unit that would make the drawing wider than 10 km counts as wrong (many
   exporters write metres for millimetres): lengths are then in drawing units, with a warning.
-- One node per layer, named like the layer, with up to two primitives: `TRIANGLES` (fills and texts) first, then
-  `LINES`. Colours are vertex colours (`COLOR_0`) for white paper, as in the PDF.
+- One node per layer, named like the layer, with up to two indexed primitives: `TRIANGLES` (fills and texts) first,
+  then `LINES`. Colours are RGBA vertex colours (`COLOR_0`) for white paper, as in the PDF; white is drawn black.
 - Every vertex has the custom attribute `_PART` (float), the number of the object it belongs to. An object is a
   top-level entity: a block reference is one object with its attributes, a dimension one object with its text.
 - The scene's `extras.plan` describes the drawing: `unit` (`m` or empty), `origin` (the centre in plan units, to add
